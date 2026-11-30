@@ -6,7 +6,7 @@ fn main() -> Result<()> {
     let cmd = args.next().context("expected keygen or build")?;
     if cmd == "--help" {
         println!(
-            "edr-intel-builder fetch-nvd-window --day YYYY-MM-DD --out-dir NEW_DIR\nedr-intel-builder fetch-online --source kev|osv|nvd|malwarebazaar|threatfox [--id ADVISORY_ID] --out-dir NEW_DIR\nedr-intel-builder keygen --out-dir NEW_PRIVATE_DIRECTORY\nedr-intel-builder build|build-kev-staging|build-osv-staging [--id OSV_ID] --fixture-dir DIR --out-dir NEW_DIR --key-file TEST_SEED --sequence N --built-at UTC_Z --expires-at UTC_Z"
+            "edr-intel-builder fetch-nvd-window --day YYYY-MM-DD --out-dir NEW_DIR\nedr-intel-builder fetch-online --source kev|osv|nvd|malwarebazaar|threatfox [--id ADVISORY_ID] --out-dir NEW_DIR\nedr-intel-builder keygen --out-dir NEW_PRIVATE_DIRECTORY\nedr-intel-builder build|build-kev-staging|build-osv-staging|build-nvd-staging [--id ADVISORY_ID] --fixture-dir DIR --out-dir NEW_DIR --key-file TEST_SEED --sequence N --built-at UTC_Z --expires-at UTC_Z"
         );
         return Ok(());
     }
@@ -43,13 +43,17 @@ fn main() -> Result<()> {
             source.to_str().context("invalid source")?,
             id,
         )
-    } else if cmd == "build" || cmd == "build-kev-staging" || cmd == "build-osv-staging" {
+    } else if cmd == "build"
+        || cmd == "build-kev-staging"
+        || cmd == "build-osv-staging"
+        || cmd == "build-nvd-staging"
+    {
         let d = take("--fixture-dir")?;
         let k = take("--key-file")?;
         let s = take("--sequence")?;
         let b = take("--built-at")?;
         let e = take("--expires-at")?;
-        let id = if cmd == "build-osv-staging" {
+        let id = if cmd == "build-osv-staging" || cmd == "build-nvd-staging" {
             Some(take("--id")?)
         } else {
             None
@@ -61,7 +65,12 @@ fn main() -> Result<()> {
         };
         use edr_intel_builder::Staging;
         let profile = if let Some(ref id) = id {
-            Staging::Osv(id.to_str().context("invalid OSV id")?)
+            let id = id.to_str().context("invalid advisory id")?;
+            if cmd == "build-nvd-staging" {
+                Staging::Nvd(id)
+            } else {
+                Staging::Osv(id)
+            }
         } else if cmd == "build-kev-staging" {
             Staging::Kev
         } else {

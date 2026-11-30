@@ -24,3 +24,5 @@ jobs:
         run: python3 tests/kev_signed_stage.py target/debug
       - name: Check completed UTC day of NVD modifications
         run: python3 tests/nvd_window_smoke.py target/debug/edr-intel-builder "$(date -u -d yesterday +%F)"
+      - name: Verify signed single-advisory NVD staging and reject tampering
+        run: python3 tests/nvd_signed_stage.py target/debug

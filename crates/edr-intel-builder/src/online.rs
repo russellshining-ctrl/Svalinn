@@ -1,6 +1,7 @@
 //! Local intake only. A receipt is not a signed endpoint feed.
 mod abuse;
 mod nvd;
+pub(crate) mod nvd_stage;
 mod osv;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, NaiveDate, Utc};

@@ -103,6 +103,7 @@ pub enum Staging<'a> {
     Offline,
     Kev,
     Osv(&'a str),
+    Nvd(&'a str),
 }
 pub fn build_staging(
     fixtures: &Path,
@@ -140,6 +141,10 @@ pub fn build_staging(
         feeds::populate(&tx, fixtures, built_at)?;
         let live = match profile {
             Staging::Offline => None,
+            Staging::Nvd(id) => Some((
+                "staging-fixture-plus-live-nvd",
+                online::nvd_stage::add(&tx, id)?,
+            )),
             Staging::Kev => Some(("staging-fixture-plus-live-kev", online::add_live_kev(&tx)?)),
             Staging::Osv(id) => Some((
                 "staging-fixture-plus-live-osv",
