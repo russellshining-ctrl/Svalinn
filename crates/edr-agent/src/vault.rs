@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -37,7 +37,6 @@ pub fn disjoint(a: &Path, b: &Path) -> Result<()> {
     Ok(())
 }
 fn digest(p: &Path) -> Result<String> {
-    use std::io::Read;
     ensure!(plain(p)?.is_file(), "not regular");
     let mut h = Sha256::new();
     let handle = fs::File::open(p)?;
@@ -103,17 +102,30 @@ pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str) -> Result
     }
     Ok(id)
 }
+const RECORD_LIMIT: u64 = 64 * 1024; // exclusive, including any trailing whitespace
+
+fn read_record(reader: impl Read) -> Result<Value> {
+    let mut bytes = Vec::new();
+    reader.take(RECORD_LIMIT).read_to_end(&mut bytes)?;
+    ensure!((bytes.len() as u64) < RECORD_LIMIT, "invalid record size");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub fn restore(root: &Path, vault: &Path, id: Uuid) -> Result<PathBuf> {
     let root = dir(root)?;
     let vault = dir(vault)?;
     disjoint(&root, &vault)?;
     let case = dir(&vault.join(id.to_string()))?;
     let rp = case.join("record.json");
+    ensure!(plain(&rp)?.is_file(), "invalid record");
+    let file = fs::File::open(rp)?;
+    let meta = file.metadata()?;
     ensure!(
-        plain(&rp)?.is_file() && plain(&rp)?.len() < 65536,
+        meta.is_file() && meta.len() < RECORD_LIMIT,
         "invalid record"
     );
-    let r: Value = serde_json::from_slice(&fs::read(rp)?)?;
+    // Metadata is a snapshot; also enforce the budget on the actual read.
+    let r = read_record(file)?;
     ensure!(
         r["root"].as_str().map(Path::new) == Some(root.as_path()),
         "wrong watch directory"
@@ -134,6 +146,19 @@ pub fn restore(root: &Path, vault: &Path, id: Uuid) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_byte_budget_is_enforced_while_reading() -> Result<()> {
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(RECORD_LIMIT as usize - 1, b' ');
+        assert_eq!(read_record(bytes.as_slice())?, json!({}));
+        bytes.push(b' ');
+        assert!(read_record(bytes.as_slice()).is_err());
+        bytes.push(b' ');
+        let mut reader = std::io::Cursor::new(bytes);
+        assert!(read_record(&mut reader).is_err());
+        assert_eq!(reader.position(), RECORD_LIMIT);
+        Ok(())
+    }
     #[test]
     fn reversibility_and_fail_closed() -> Result<()> {
         let tmp = tempfile::tempdir()?;
