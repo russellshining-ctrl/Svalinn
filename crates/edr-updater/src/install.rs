@@ -111,6 +111,30 @@ fn fetch(feed: &Feed, dir: &Path, a: &ArtifactEntry, end: Instant) -> Result<()>
     );
     Ok(())
 }
+// Keep the lock through the last state write. Explicit unlock avoids depending
+// on the lifetime of a duplicate file description across a concurrent spawn.
+struct UpdateLock(File);
+
+impl UpdateLock {
+    fn acquire(root: &Path) -> Result<Self> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join("update.lock"))?;
+        lock.try_lock().context("COMMIT: update busy")?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        // Closing the handle remains the fallback if the OS rejects unlock.
+        let _ = self.0.unlock();
+    }
+}
+
 /// root is private to the agent. worker is an absolute trusted installed helper, never supplied by the feed.
 pub fn install(root: &Path, feed: &Feed, key: &VerifyingKey, worker: &Path) -> Result<Snapshot> {
     let end = Instant::now() + Duration::from_secs(60);
@@ -119,13 +143,7 @@ pub fn install(root: &Path, feed: &Feed, key: &VerifyingKey, worker: &Path) -> R
         "FORMAT: trusted validator binary required"
     );
     fs::create_dir_all(root)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join("update.lock"))?;
-    lock.try_lock().context("COMMIT: update busy")?;
+    let _lock = UpdateLock::acquire(root)?;
     let versions = root.join("versions");
     fs::create_dir_all(&versions)?;
     let old = match state(root)? {
@@ -267,6 +285,22 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn releases_update_lock_at_scope_exit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let held = UpdateLock::acquire(dir.path())?;
+        #[cfg(unix)]
+        let duplicate = held.0.try_clone()?;
+        assert!(UpdateLock::acquire(dir.path()).is_err());
+        drop(held);
+        let next = UpdateLock::acquire(dir.path())?;
+        #[cfg(unix)]
+        drop(duplicate);
+        assert!(UpdateLock::acquire(dir.path()).is_err());
+        drop(next);
+        Ok(())
+    }
+
     #[test]
     fn interrupted_publish() -> Result<()> {
         if let (Some(dir), Ok(point)) = (
