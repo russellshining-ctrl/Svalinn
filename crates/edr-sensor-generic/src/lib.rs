@@ -321,7 +321,7 @@ mod mac_inventory_tests {
         assert_eq!(rows[0].version, "7.3");
         assert_eq!(rows[0].package_name, "org.svalinn.test");
         let perms = fs::metadata(&p).unwrap().permissions();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
         let denied = fs::File::open(&p).unwrap_err().kind();
         let result = mac_inventory_at(&root);
         fs::set_permissions(&p, perms).unwrap();
