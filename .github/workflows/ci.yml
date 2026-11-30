@@ -18,3 +18,14 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace
+      - name: Keep a single inventory snapshot during concurrent signed update
+        run: |
+          python3 tests/inventory_hot_update.py target/debug
+          python3 tests/inventory_hot_update.py target/debug --expire
+      - name: Package native candidate and benign validation fixtures
+        shell: pwsh
+        run: python3 tools/package_candidate.py --bin-dir target/debug --output target/svalinn-local-kit.zip
+      - name: Verify extracted kit (post-write, quarantine, process polling and restart)
+        shell: pwsh
+        run: python3 tests/candidate_kit.py target/svalinn-local-kit.zip

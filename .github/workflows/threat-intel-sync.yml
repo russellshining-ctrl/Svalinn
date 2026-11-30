@@ -1,0 +1,107 @@
+name: Svalinn staging intelligence
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      publish_fixture:
+        description: Request a protected, synthetic-only staging prerelease
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: svalinn-feed-staging
+  cancel-in-progress: false
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  verify:
+    if: github.repository == 'russellshining-ctrl/Svalinn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace
+      - name: Verify actual KEV and OSV ingestion without uploading their data
+        run: |
+          python3 tests/kev_signed_stage.py target/debug
+          python3 tests/osv_signed_stage.py target/debug
+      - name: Verify staging guard and signing rehearsal with disposable keys
+        run: python3 tests/staging_rehearsal.py target/debug
+  stage:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_fixture && github.repository == 'russellshining-ctrl/Svalinn' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: svalinn-staging
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require independent environment approval and a fresh sequence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" | python3 tools/staging_gate.py reviews "$GITHUB_ACTOR"
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/svalinn-staging-" | python3 tools/staging_gate.py sequence "$GITHUB_RUN_NUMBER"
+      - run: cargo build --locked --workspace
+      - name: Sign only redistributable test fixtures and verify with independent pin
+        env:
+          STAGING_SEED_B64: ${{ secrets.STAGING_FEED_SIGNING_SEED_B64 }}
+          STAGING_PUBLIC_B64: ${{ vars.STAGING_FEED_PUBLIC_KEY_B64 }}
+        run: python3 tools/staging_candidate.py target/debug "$RUNNER_TEMP/candidate" "$GITHUB_RUN_NUMBER"
+      - name: Reserve a new tag; verify downloaded draft assets before making prerelease visible
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="svalinn-staging-$GITHUB_RUN_NUMBER"
+          dir="$RUNNER_TEMP/candidate"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > /dev/null
+          gh release create "$tag" "$dir"/* --verify-tag --draft --prerelease --latest=false --title "Svalinn synthetic staging $GITHUB_RUN_NUMBER" --notes-file "$dir/FEED_SUMMARY.md"
+          gh release download "$tag" --dir "$RUNNER_TEMP/draft"
+          diff -qr "$dir" "$RUNNER_TEMP/draft"
+          gh release edit "$tag" --draft=false --prerelease --latest=false
+      - name: Fetch published assets and install using staging trust anchor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_PUBLIC_B64: ${{ vars.STAGING_FEED_PUBLIC_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          gh release download "svalinn-staging-$GITHUB_RUN_NUMBER" --dir "$RUNNER_TEMP/published"
+          diff -qr "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/published"
+          printf '%s' "$STAGING_PUBLIC_B64" | base64 --decode > "$RUNNER_TEMP/staging.pub"
+          target/debug/svalinn --store "$RUNNER_TEMP/installed" update --feed "$RUNNER_TEMP/published" --public-key "$RUNNER_TEMP/staging.pub"
+  endpoint:
+    needs: stage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --workspace
+      - name: Install directly from the private prerelease with an independent repository-level public pin
+        env:
+          SVALINN_GITHUB_TOKEN: ${{ github.token }}
+          PIN: ${{ vars.STAGING_ENDPOINT_PUBLIC_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PIN" | base64 --decode > "$RUNNER_TEMP/endpoint.pub"
+          target/debug/svalinn --store "$RUNNER_TEMP/endpoint" update --feed "github-release:svalinn-staging-$GITHUB_RUN_NUMBER" --public-key "$RUNNER_TEMP/endpoint.pub"
+      - name: Verify the newly activated endpoint detects the benign staging marker
+        run: |
+          set -euo pipefail
+          printf '%s' 'SVALINN-OFFLINE-DEMO-14A' > "$RUNNER_TEMP/sample.txt"
+          target/debug/svalinn --store "$RUNNER_TEMP/endpoint" scan-file "$RUNNER_TEMP/sample.txt" | jq -e '([.alerts[].category] | sort) == ["IocHit","YaraMatch"]'

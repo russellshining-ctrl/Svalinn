@@ -1,0 +1,179 @@
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+pub fn plain(path: &Path) -> Result<fs::Metadata> {
+    let m = fs::symlink_metadata(path)?;
+    ensure!(!m.is_symlink(), "symlink refused");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(m.file_attributes() & 1024 == 0, "reparse point refused");
+    }
+    Ok(m)
+}
+pub fn dir(path: &Path) -> Result<PathBuf> {
+    let p = std::path::absolute(path)?;
+    ensure!(
+        !p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)),
+        "parent traversal refused"
+    );
+    for a in p.ancestors() {
+        ensure!(plain(a)?.is_dir(), "expected directory");
+    }
+    Ok(p.canonicalize()?)
+}
+pub fn disjoint(a: &Path, b: &Path) -> Result<()> {
+    ensure!(
+        !a.starts_with(b) && !b.starts_with(a),
+        "paths must be disjoint"
+    );
+    Ok(())
+}
+fn digest(p: &Path) -> Result<String> {
+    use std::io::Read;
+    ensure!(plain(p)?.is_file(), "not regular");
+    let mut h = Sha256::new();
+    let handle = fs::File::open(p)?;
+    #[cfg(windows)]
+    ensure!(
+        winapi_util::file::information(&handle)?.number_of_links() == 1,
+        "hard-linked file refused"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(handle.metadata()?.nlink() == 1, "hard-linked file refused");
+    }
+    let mut f = handle.take(64 * 1024 * 1024 + 1);
+    let n = std::io::copy(&mut f, &mut h)?;
+    ensure!(n <= 64 * 1024 * 1024, "file too large");
+    Ok(format!("{:x}", h.finalize()))
+}
+fn valid_name(n: &str) -> Result<()> {
+    ensure!(
+        !n.is_empty()
+            && !n.contains(['/', '\\', ':'])
+            && Path::new(n).file_name().and_then(|s| s.to_str()) == Some(n),
+        "invalid basename"
+    );
+    Ok(())
+}
+pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str) -> Result<Uuid> {
+    ensure!(
+        dir(root)? == root && dir(vault)? == vault,
+        "directory changed"
+    );
+    disjoint(root, vault)?;
+    ensure!(path.parent() == Some(root), "not direct child");
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("non-UTF8 filename unsupported")?;
+    valid_name(name)?;
+    ensure!(digest(path)? == expected, "file changed after scan");
+    let id = Uuid::new_v4();
+    let case = vault.join(id.to_string());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&case)?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(&case)?;
+    let record = json!({"root":root,"name":name,"sha256":expected});
+    let mut f = fs::File::create_new(case.join("record.json"))?;
+    f.write_all(&serde_json::to_vec(&record)?)?;
+    f.sync_all()?;
+    let blob = case.join("payload.blob");
+    fs::rename(path, &blob).with_context(|| format!("move failed: case {id}"))?;
+    if !digest(&blob).is_ok_and(|h| h == expected) {
+        // Never overwrite a newly created file at the prior name.
+        if plain(&blob).is_ok_and(|m| m.is_file()) && fs::hard_link(&blob, path).is_ok() {
+            fs::remove_file(&blob)?;
+        }
+        anyhow::bail!("raced write: inspect case {id}; not a confirmed quarantine");
+    }
+    Ok(id)
+}
+pub fn restore(root: &Path, vault: &Path, id: Uuid) -> Result<PathBuf> {
+    let root = dir(root)?;
+    let vault = dir(vault)?;
+    disjoint(&root, &vault)?;
+    let case = dir(&vault.join(id.to_string()))?;
+    let rp = case.join("record.json");
+    ensure!(
+        plain(&rp)?.is_file() && plain(&rp)?.len() < 65536,
+        "invalid record"
+    );
+    let r: Value = serde_json::from_slice(&fs::read(rp)?)?;
+    ensure!(
+        r["root"].as_str().map(Path::new) == Some(root.as_path()),
+        "wrong watch directory"
+    );
+    let n = r["name"].as_str().context("invalid name")?;
+    valid_name(n)?;
+    let dest = root.join(n);
+    let blob = case.join("payload.blob");
+    ensure!(
+        Some(digest(&blob)?.as_str()) == r["sha256"].as_str(),
+        "payload integrity mismatch"
+    );
+    fs::hard_link(&blob, &dest)
+        .context("restore requires vacant destination and hard-link support")?;
+    fs::remove_file(blob).context("restored, but vault cleanup failed")?;
+    Ok(dest)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reversibility_and_fail_closed() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?.join("inbox");
+        let vault = tmp.path().canonicalize()?.join("vault");
+        fs::create_dir(&root)?;
+        fs::create_dir(&vault)?;
+        let root = dir(&root)?;
+        let vault = dir(&vault)?;
+        let p = root.join("benign");
+        fs::write(&p, b"one")?;
+        let hash = digest(&p)?;
+        fs::write(&p, b"changed")?;
+        assert!(isolate(&root, &vault, &p, &hash).is_err());
+        assert!(p.exists());
+        fs::write(&p, b"one")?;
+        let alias = root.join("alias");
+        fs::hard_link(&p, &alias)?;
+        assert!(isolate(&root, &vault, &p, &hash).is_err());
+        fs::remove_file(alias)?;
+        let id = isolate(&root, &vault, &p, &hash)?;
+        assert!(!p.exists());
+        let blob = vault.join(id.to_string()).join("payload.blob");
+        fs::write(&blob, b"corrupted")?;
+        assert!(restore(&root, &vault, id).is_err());
+        assert!(!p.exists());
+        fs::write(&blob, b"one")?;
+        fs::write(&p, b"replacement")?;
+        assert!(restore(&root, &vault, id).is_err());
+        assert_eq!(fs::read(&p)?, b"replacement");
+        fs::remove_file(&p)?;
+        restore(&root, &vault, id)?;
+        assert_eq!(fs::read(&p)?, b"one");
+        assert!(restore(&root, &vault, id).is_err());
+        Ok(())
+    }
+    #[test]
+    fn names_are_single_components() {
+        for n in ["..", ".", "../escape", r"a\b", "a:b", "/etc/passwd", ""] {
+            assert!(valid_name(n).is_err(), "{n}")
+        }
+    }
+}

@@ -1,2 +1,5 @@
 #![forbid(unsafe_code)]
-//! Svalinn updater crate boundary; functionality is scheduled after Task 1.1.
+mod install;
+mod source;
+pub use install::{Snapshot, install, snapshot};
+pub use source::Feed;
