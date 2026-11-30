@@ -42,3 +42,6 @@ jobs:
       - name: Verify extracted kit (post-write, quarantine, process polling and restart)
         shell: pwsh
         run: python3 tests/candidate_kit.py target/svalinn-local-kit.zip
+      - name: Measure benign Windows burst and constrained-memory workloads
+        if: runner.os == 'Windows'
+        run: python3 tests/windows_watch_load.py target/debug/svalinn.exe

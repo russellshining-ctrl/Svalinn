@@ -63,4 +63,4 @@ MalwareBazaar 查詢最近 100 筆 SHA-256；ThreatFox 查詢最近一天新增�
 
 ## M1 平台支援
 
-Windows x86_64、Linux x86_64 以 Tier 1（原生 CI 加本機或 VM）為目標；macOS arm64 以 Tier 2（原生雲端 CI）為目標。這是 Svalinn 自訂的分級，不是 Rust 官方背書，也不表示候選版已發布。哪些驗證已通過、哪些仍待補，見 [M1 平台證據表](M1_ACCEPTANCE.md)。
+Windows x86_64、Linux x86_64 以 Tier 1（三平台矩陣中的原生 GitHub-hosted CI；本機或專用 VM 非必要）為目標；macOS arm64 以 Tier 2（原生雲端 CI）為目標。這是 Svalinn 自訂的分級，不是 Rust 官方背書，也不表示候選版已發布。哪些驗證已通過、哪些仍待補，見 [M1 平台證據表](M1_ACCEPTANCE.md)。

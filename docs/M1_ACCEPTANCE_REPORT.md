@@ -157,3 +157,7 @@ In a separate update store on that guest, a tampered manifest was rejected with 
 ### macOS CLI tier policy
 
 The [platform evidence table](../M1_ACCEPTANCE.md) supersedes the dedicated macOS guest as a CLI M1 prerequisite, not as an observation. No dedicated Mac, interactive desktop, or real remote macOS staging install is claimed. Historical receipts remain scoped to their original SHA.
+
+### Hosted-runner acceptance policy (2026-12-01)
+
+The [platform evidence table](../M1_ACCEPTANCE.md) now designates GitHub-hosted Windows, Linux and macOS runners as the clean CLI acceptance environments. Dedicated guests and Windows Sandbox are supplemental. This change does not retroactively certify a guest, a standard-user session, a release build, power-loss recovery or kernel-crash recovery. Historical results retain their original scope.

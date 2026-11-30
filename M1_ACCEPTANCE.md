@@ -4,9 +4,14 @@
 
 | 平台 | 目標 | 已驗證（產品 9320b5d） | 封板所需證據 |
 |---|---|---|---|
-| Windows x86_64 | Tier 1：原生 CI + 本機 | 三平台 CI；開發機寫入後隔離與還原 | 保留版本、架構、解包 E2E、Registry 盤點、負載紀錄。另行追蹤已要求的專用 VM 驗收，不以開發機冒充客體。 |
-| Linux x86_64 | Tier 1：原生 CI + 本機或 VM | 三平台 CI；離線 Ubuntu VMware 客體驗過限資源隔離、雜湊還原與 OS 重啟 | 本候選版的 CI 與專用客體已核對；變更後重新評估。 |
+| Windows x86_64 | Tier 1：原生雲端 CI | 三平台 CI；開發機寫入後隔離與還原 | 保留版本、架構、解包 E2E、Registry 盤點、負載紀錄。以 Windows hosted runner 為準；不要求專用 VM。 |
+| Linux x86_64 | Tier 1：原生雲端 CI | 三平台 CI；離線 Ubuntu VMware 客體驗過限資源隔離、雜湊還原與 OS 重啟 | 以 Linux hosted runner 為準；既有專用客體紀錄僅作補充。 |
 | macOS arm64 | Tier 2：原生雲端 CI，不要求購買或提供實體 Mac | Darwin 25.6.0 arm64；下列第 1–3 項通過，第 4 項未驗證 | 尚缺同版受保護 staging 正向驗章安裝；未經實體桌面互動驗證，歡迎社群回報。 |
+
+## 三平台乾淨環境的範圍
+
+以同一候選版本的 PR 矩陣或手動執行為準，保留 SHA、run/job、架構及退出結果。Windows Sandbox 與本機標準帳戶測試可選，不是封板條件。Runner 預裝開發工具；不能據此聲稱在沒有 Rust／Python 的 Windows 桌面通過，亦不能把預設身分視為低權限帳戶。現行 contracts 工作使用 debug 組建，不是 release 組建證據。
+未做斷電或核心崩潰注入；程序重啟不等於作業系統重啟。三平台 CI 不取代獨立審查或受保護 staging 的正式驗章證據。
 
 ## macOS 的四項門檻
 
