@@ -1,5 +1,6 @@
 //! Local intake only. A receipt is not a signed endpoint feed.
 mod abuse;
+pub(crate) mod combined;
 mod nvd;
 pub(crate) mod nvd_stage;
 mod osv;

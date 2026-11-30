@@ -100,6 +100,11 @@ pub fn build_kev_staging(
     )
 }
 pub enum Staging<'a> {
+    Online {
+        osv: &'a str,
+        nvd: &'a str,
+        all: bool,
+    },
     Offline,
     Kev,
     Osv(&'a str),
@@ -141,6 +146,7 @@ pub fn build_staging(
         feeds::populate(&tx, fixtures, built_at)?;
         let live = match profile {
             Staging::Offline => None,
+            Staging::Online { osv, nvd, all } => Some(online::combined::add(&tx, osv, nvd, all)?),
             Staging::Nvd(id) => Some((
                 "staging-fixture-plus-live-nvd",
                 online::nvd_stage::add(&tx, id)?,
