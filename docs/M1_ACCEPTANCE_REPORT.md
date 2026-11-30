@@ -1,4 +1,20 @@
 # Svalinn M1 驗收｜2026-11-30
+
+## 候選版結論：M1-Offline MVP 已驗證；完整 M1 未通過
+
+產品提交：`9320b5d6bfea1355c59f5b72b451330ca8384011`。下表是這一版本的結論；其後各節是歷次工程紀錄，不應把舊版數字當成新版結果。
+
+| 門檻 | 結果與證據 |
+|---|---|
+| 原生品質與解包後 CLI | **PASS**。[三平台 PR 工作](https://github.com/russellshining-ctrl/Svalinn/actions/runs/46422592642)：fmt、Clippy（拒絕警告）、workspace tests、build、解包後寫入偵測與可逆隔離、程序輪詢、監控重啟及平台盤點。另有[原生 release 模式打包演練](https://github.com/russellshining-ctrl/Svalinn/actions/runs/46422592667)；沒有發布資產。 |
+| Linux 專用客體 | **PASS，限已測情境**。[離線 Ubuntu VMware 收據](https://github.com/russellshining-ctrl/Svalinn/pull/1#issuecomment-7279796724)。基線六次寫入 173.573–194.324 ms；1 CPU 配額、384 MiB、零 swap 時六次為 182.843–191.527 ms。兩種模式結束時 pending 與 drops_or_rescans 皆為零。隔離還原內容一致；客體拒絕遭竄改更新，重開機後 7 個儲存區檔案雜湊不變且 IOC/YARA 雙命中。不是斷電驗證。 |
+| Windows 專用客體 | **UNVERIFIED**。Windows 原生 CI 與開發機解包 E2E 通過，但不替代專用客體。新版 ISO SHA-256：`0d68da14a875de6679d3666bcefdf11c406d85c78bf4700076f25da708863881`。待客體 START → 重新開機 → RESUME 與完整日誌。 |
+| macOS arm64 CLI | **3/4**。[原生工作紀錄](https://github.com/russellshining-ctrl/Svalinn/pull/1#issuecomment-7279109471)：Darwin arm64；品質、解包 E2E、臨時 .app 與拒讀、21 筆唯讀系統盤點比對通過。尚無獲批准 staging 的 github-release: 正向驗章安裝。沒有桌面互動或實機覆蓋聲明。 |
+| 線上情報與發布（1.5） | **BLOCKED**。public-three 不等於五來源授權實測。[逐來源權利審查資料](https://github.com/russellshining-ctrl/Svalinn/pull/1#issuecomment-7278990254)不是授權決定。[唯讀發布前檢查](https://github.com/russellshining-ctrl/Svalinn/pull/1#issuecomment-7279257324)：main 未受保護、當時沒有 staging workflow 或 repository 級端點公鑰；沒有 release。不可用本機簽章或打包演練代替。 |
+| 獨立安全審查與結案（1.6） | **BLOCKED**。PR #1 未有獨立 review；無人類結案或發布批准。工程測試不可充當審查。 |
+
+## 歷史基線：早期 Windows 寫入後偵測
+
 **狀態：Windows 本機離線候選；完整 M1 尚未通過。** 本次範圍新增「寫入後可逆隔離」，只在明確指定隔離庫時開啟，原有預設偵測模式不移動檔案。未安裝服務，未變更防毒設定，未使用真實惡意樣本。
 
 | Gate | 結果與證據 |
