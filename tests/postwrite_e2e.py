@@ -37,9 +37,9 @@ with tempfile.TemporaryDirectory(prefix='svalinn-check-') as tmp:
                 clean=root/(mode+'-clean');clean.write_text('ordinary text')
                 assert wait(log,lambda r:r['event']=='scan' and r['path'].endswith(clean.name),child)['alerts']==[]
                 for i in range(3):
-                    p=root/f'{mode}-{i}.txt'; start=time.monotonic();p.write_bytes(marker)
+                    p=root/f'{mode}-{i}.txt'; start=time.monotonic_ns();p.write_bytes(marker)
                     scan=wait(log,lambda r:r['event']=='scan' and r['path'].endswith(p.name),child)
-                    times.append(round((time.monotonic()-start)*1000));assert len(scan['alerts'])==2
+                    times.append(time.monotonic_ns()-start);assert len(scan['alerts'])==2
                     if mode=='audit':assert p.read_bytes()==marker
                     else:
                         row=wait(log,lambda r:r['event']=='quarantined' and r['path'].endswith(p.name),child)
@@ -53,4 +53,8 @@ with tempfile.TemporaryDirectory(prefix='svalinn-check-') as tmp:
     p.write_bytes(b'new occupant');run('restore',root,'--vault',vault,item,ok=False);assert p.read_bytes()==b'new occupant';p.unlink()
     run('restore',root,'--vault',vault,item);assert p.read_bytes()==marker
     run('watch',root,'--quarantine',root,'--seconds','1',ok=False)
-    print('PASS: write-to-observed-alert ms',times,'restored SHA256',hashlib.sha256(p.read_bytes()).hexdigest())
+    print("write-to-observed-alert ms", [round(t/1_000_000, 3) for t in times],
+          "restored SHA256", hashlib.sha256(p.read_bytes()).hexdigest(), flush=True)
+    if len(times) != 6 or max(times) > 1_000_000_000:
+        raise RuntimeError("M1 controlled write-to-observed-alert gate: expected all 6 samples <= 1 second")
+    print("PASS: all six controlled writes met the 1-second goal; this is not a general latency guarantee")
