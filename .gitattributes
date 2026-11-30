@@ -1,0 +1,6 @@
+# Builder and validator embed this exact SQL. SQLite retains its DDL line endings.
+/schema/threat_intel.sql text eol=lf
+
+# Do not transform any bytes covered by the demonstration feed's signature/digests.
+/docs/TASK_1_4A_DEMO/feed/* -text
+/docs/TASK_1_4A_DEMO/fixture.pub -text

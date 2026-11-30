@@ -84,3 +84,7 @@ Windows 已通過 fmt、Clippy、48 個 Rust 測試及 build。Linux 候選包�
 ### PR #1：macOS 原生回歸與 Linux 打包診斷
 提交 0c2ff4d 的 macOS push job 141783438560 成功：寫入警報 6/6（239–383 ms），隔離後還原雜湊一致、程序事件與重新啟動均通過。獨立 plistlib 對照的 21 筆觀察完全相符；這是 GitHub hosted runner，不是專用 VM。首版 Ubuntu job 141781017770 在解壓前因未壓縮總量超過 512 MiB 而拒絕，並非隔離行為測試通過。CI 改為不產生開發／測試的除錯符號，仍使用 debug assertions、同一驗收腳本及原有大小限制。
 延遲退出門檻：舊腳本在測試觀察端刻意延遲 1.15 秒後，實測首筆 1,156 ms 卻退出 0；新版用單調奈秒計時，任何一筆超過一秒就非零退出。相同故障演練退出 1，未延遲的 Windows 原生測試六筆為 297、312、266、281、313、297 ms，退出 0。此演練驗證測試器，不代表感測器本身有 1.15 秒回歸。Linux／Windows 遠端及新提交完整矩陣另計，不以舊提交結果代替。
+
+### PR #1：修復 Windows runner 的乾淨簽出差異
+提交 6fb1e9a 的 PR run 46400527587 已結束。Ubuntu、macOS 均通過整套驗收，包括各 6 筆寫入（Ubuntu 182.511–183.608 ms，macOS 220.345–251.234 ms）及還原雜湊；另對照 dpkg-query 1,233 筆及 plistlib 21 筆。Windows 通過建置及併發更新／到期測試，但候選包中的已簽 fixture 因 SQLite schema objects differ 被拒，不能算通過。
+本機用 Git core.autocrlf=true 重新簽出，實測同一 SQL 新增 38 個 CR，SQLite 儲存的 4 個 schema object 定義不同。指定 SQL 一律 LF、5 個已簽／信任 fixture 檔案不作文字轉換後，兩種 checkout 設定均逐位元相同，SQLite 差異歸零；未更改驗章、DB 結構比對或資料包。新增跨平台回歸測試 tests/schema_checkout.py，遠端結果須對照修正後 SHA。
