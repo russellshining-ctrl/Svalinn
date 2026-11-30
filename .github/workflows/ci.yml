@@ -21,6 +21,8 @@ jobs:
           persist-credentials: false
       - name: Verify checkout bytes for the schema and signed fixture
         run: python3 tests/schema_checkout.py
+      - name: Reject unapproved tag packaging inputs (offline)
+        run: python3 -I tests/tag_package_gate.py
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
