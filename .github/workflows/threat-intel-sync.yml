@@ -83,7 +83,11 @@ jobs:
           target/debug/svalinn --store "$RUNNER_TEMP/installed" update --feed "$RUNNER_TEMP/published" --public-key "$RUNNER_TEMP/staging.pub"
   endpoint:
     needs: stage
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -98,7 +102,7 @@ jobs:
           PIN: ${{ vars.STAGING_ENDPOINT_PUBLIC_KEY_B64 }}
         run: |
           set -euo pipefail
-          printf '%s' "$PIN" | base64 --decode > "$RUNNER_TEMP/endpoint.pub"
+          python3 -c 'import base64, os, pathlib; b=base64.b64decode(os.environ["PIN"], validate=True); assert len(b)==32; (pathlib.Path(os.environ["RUNNER_TEMP"])/"endpoint.pub").write_bytes(b)'
           target/debug/svalinn --store "$RUNNER_TEMP/endpoint" update --feed "github-release:svalinn-staging-$GITHUB_RUN_NUMBER" --public-key "$RUNNER_TEMP/endpoint.pub"
       - name: Verify the newly activated endpoint detects the benign staging marker
         run: |

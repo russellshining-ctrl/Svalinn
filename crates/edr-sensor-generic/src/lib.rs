@@ -250,8 +250,12 @@ pub fn host_inventory() -> Result<Vec<InstalledPackage>> {
 mod debian;
 #[cfg(target_os = "macos")]
 pub fn host_inventory() -> Result<Vec<InstalledPackage>> {
+    mac_inventory_at(Path::new("/Applications"))
+}
+#[cfg(target_os = "macos")]
+fn mac_inventory_at(root: &Path) -> Result<Vec<InstalledPackage>> {
     let mut out = vec![];
-    for e in fs::read_dir("/Applications")? {
+    for e in fs::read_dir(root)? {
         let entry = e?.path();
         // /Applications may also contain ordinary files (e.g. .localized).
         match fs::metadata(&entry) {
@@ -298,6 +302,37 @@ fn mac_package(p: &Path, d: &serde_json::Value) -> Option<InstalledPackage> {
 #[cfg(test)]
 mod mac_inventory_tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_bundle_version_and_denied_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::process::Command::new("mktemp")
+            .args(["-d", "-t", "svalinn-inventory"])
+            .output()
+            .unwrap();
+        assert!(tmp.status.success());
+        let root = PathBuf::from(std::str::from_utf8(&tmp.stdout).unwrap().trim());
+        let contents = root.join("Fixture.app/Contents");
+        fs::create_dir_all(&contents).unwrap();
+        let p = contents.join("Info.plist");
+        fs::write(&p, br#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.svalinn.test</string><key>CFBundleShortVersionString</key><string>7.3</string></dict></plist>"#).unwrap();
+        let rows = mac_inventory_at(&root).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].version, "7.3");
+        assert_eq!(rows[0].package_name, "org.svalinn.test");
+        let perms = fs::metadata(&p).unwrap().permissions();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0)).unwrap();
+        let denied = fs::File::open(&p).unwrap_err().kind();
+        let result = mac_inventory_at(&root);
+        fs::set_permissions(&p, perms).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(denied, std::io::ErrorKind::PermissionDenied);
+        assert!(
+            result.is_err(),
+            "incomplete inventory must not look complete"
+        );
+    }
+
     #[test]
     fn identified_bundle_survives_unknown_version() {
         for d in [

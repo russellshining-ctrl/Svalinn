@@ -1,5 +1,5 @@
 name: Svalinn contracts
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -7,7 +7,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Avoid a duplicate macOS job on feature-branch pushes; retain it on
+        # PRs, the default branch, tags, and explicit manual runs.
+        os: ${{ fromJSON((github.event_name != 'push' || github.ref_name == github.event.repository.default_branch || github.ref_type == 'tag') && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     # Keep native validation kits inside the unchanged 512 MiB extraction budget.
     # Omit debug symbols only: debug assertions and overflow checks stay enabled.
@@ -23,6 +25,8 @@ jobs:
         run: python3 tests/schema_checkout.py
       - name: Reject unapproved tag packaging inputs (offline)
         run: python3 -I tests/tag_package_gate.py
+      - name: Record native platform and architecture
+        run: python3 -c "import platform; print(platform.system(), platform.release(), platform.machine())"
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
