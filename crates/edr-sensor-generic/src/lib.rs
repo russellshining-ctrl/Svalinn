@@ -252,7 +252,15 @@ mod debian;
 pub fn host_inventory() -> Result<Vec<InstalledPackage>> {
     let mut out = vec![];
     for e in fs::read_dir("/Applications")? {
-        let p: PathBuf = e?.path().join("Contents/Info.plist");
+        let entry = e?.path();
+        // /Applications may also contain ordinary files (e.g. .localized).
+        match fs::metadata(&entry) {
+            Ok(m) if m.is_dir() => (),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+        let p: PathBuf = entry.join("Contents/Info.plist");
         if !p.try_exists()? {
             continue;
         }
@@ -266,11 +274,8 @@ pub fn host_inventory() -> Result<Vec<InstalledPackage>> {
             p.display()
         );
         let d: serde_json::Value = serde_json::from_slice(&r.stdout)?;
-        if let (Some(n), Some(v)) = (
-            d["CFBundleIdentifier"].as_str(),
-            d["CFBundleShortVersionString"].as_str(),
-        ) {
-            out.push(pkg(&p, "macOS", n, v, "UNSUPPORTED"))
+        if let Some(row) = mac_package(&p, &d) {
+            out.push(row);
         }
     }
     Ok(out)
@@ -278,4 +283,46 @@ pub fn host_inventory() -> Result<Vec<InstalledPackage>> {
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn host_inventory() -> Result<Vec<InstalledPackage>> {
     anyhow::bail!("unsupported platform")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_package(p: &Path, d: &serde_json::Value) -> Option<InstalledPackage> {
+    let n = d["CFBundleIdentifier"].as_str()?.trim();
+    if n.is_empty() {
+        return None;
+    }
+    let v = d["CFBundleShortVersionString"].as_str().unwrap_or("");
+    Some(pkg(p, "macOS", n, v, "UNSUPPORTED"))
+}
+
+#[cfg(test)]
+mod mac_inventory_tests {
+    use super::*;
+    #[test]
+    fn identified_bundle_survives_unknown_version() {
+        for d in [
+            serde_json::json!({"CFBundleIdentifier":"org.example.demo"}),
+            serde_json::json!({"CFBundleIdentifier":"org.example.demo","CFBundleShortVersionString":7}),
+        ] {
+            let row = mac_package(Path::new("Info.plist"), &d)
+                .expect("identified bundle must not disappear");
+            assert_eq!(row.version, "");
+            assert_eq!(row.version_scheme, "UNSUPPORTED");
+        }
+    }
+    #[test]
+    fn preserve_raw_version_and_require_identity() {
+        let p = Path::new("Example.app/Contents/Info.plist");
+        let d = serde_json::json!({"CFBundleIdentifier":"org.example.demo","CFBundleShortVersionString":"2.0 beta"});
+        let row = mac_package(p, &d).unwrap();
+        assert_eq!(row.package_name, "org.example.demo");
+        assert_eq!(row.version, "2.0 beta");
+        assert_eq!(row.source_path, p);
+        for v in [
+            serde_json::json!({}),
+            serde_json::json!({"CFBundleIdentifier":"  ","CFBundleShortVersionString":"2"}),
+        ] {
+            assert!(mac_package(p, &v).is_none());
+        }
+    }
 }

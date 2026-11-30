@@ -77,3 +77,6 @@ Windows fmt、Clippy、45 個預設 Rust 測試、build 與 CI 工作流程靜�
 原收集邏輯抽出並以相同輸入測試（cargo test --locked -p edr-sensor-generic debian::，exit 1）：hold ok installed 實得 0 筆、預期 1 筆；雙架構測例實得 0 筆、預期 2 筆；毀損記錄未報錯。修正後按當下 installed 狀態而非預定動作盤點，保留版本及各記錄，不推斷 CPE 或漏洞。半安裝、只餘設定檔等狀態不在此盤點範圍。繼續使用 16 MiB 輸入上限，超限報錯。
 Windows 已通過 fmt、Clippy、48 個 Rust 測試及 build。Linux 候選包新增 opt-in 盤點對照 dpkg-query 的唯讀測試；本機僅驗證解析邏輯及 Python 語法，尚無 Linux 原生測試結果。
 本次 Windows 候選包使用無害 marker：6/6 警報，281–313 ms；隔離、拒絕覆寫、還原 SHA-256、程序、重啟及 Windows 盤點均通過。驗證命令及原始輸出見 DPKG_VALIDATION.log、DPKG_KIT.log。未推送、未發行；此非 VM 或獨立審查結果。
+
+### PR #1：首輪原生 CI 與 macOS 修正
+首版 d73b2ce 的 macOS push 工作確認無害寫入後警報 6/6（200–263 ms）且還原 SHA-256 相同；隨後程序監控測試在 ready 前失敗，故整項沒有通過。測試現在先解析臨時目錄實際位置，不放寬端點的符號連結禁令；非零退出會回報原因。本機另重現原 macOS 資料轉換在版本缺失時漏列 bundle。修正後以 unknown 表示未知版本，不猜測為安全；候選包加上 macOS 專屬 plistlib 交叉比對，只輸出數量。Windows fmt、Clippy、50 個 Rust 測試、build 及修正後的程序測試通過。原生結果以對應提交的遠端 CI 為準。

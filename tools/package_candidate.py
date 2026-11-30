@@ -17,7 +17,11 @@ BINS = ("svalinn", "svalinn-validate", "svalinn-scan-worker")
 DEMO = "docs/TASK_1_4A_DEMO/"
 FIXTURES = ("fixture.pub", "feed/manifest.json", "feed/manifest.json.sig",
             "feed/threat_intel.sqlite.zst", "feed/yara_rules.tar.zst")
-TESTS = ("postwrite_e2e.py", "process_e2e.py", "monitor_restart.py") + (("windows_inventory.py",) if os.name == "nt" else ("linux_inventory.py",) if sys.platform == "linux" else ())
+TESTS = ("postwrite_e2e.py", "process_e2e.py", "monitor_restart.py") + {
+    "win32": ("windows_inventory.py",),
+    "linux": ("linux_inventory.py",),
+    "darwin": ("macos_inventory.py",),
+}.get(sys.platform, ())
 GUIDE = b"""Svalinn M1 LOCAL VALIDATION KIT - unsigned developer build; not a release.
 Use only in a disposable private test directory. No admin rights needed.
 The included public key trusts only the synthetic demonstration feed.
@@ -28,6 +32,7 @@ Keep all three executables together. In the extracted directory run:
   python tests/monitor_restart.py bin/svalinn.exe
 Windows only: python tests/windows_inventory.py bin/svalinn.exe (opt-in read-only inventory).
 Debian/Ubuntu only: python3 tests/linux_inventory.py bin/svalinn (read-only dpkg comparison).
+macOS only: python3 tests/macos_inventory.py bin/svalinn (read-only plist comparison).
 On Linux/macOS use bin/svalinn without .exe and an extractor preserving mode bits.
 Use Python 3.8+ without -O. Tests use temporary directories and no network.
 The SHA256 manifest detects corruption; it does NOT authenticate this archive.

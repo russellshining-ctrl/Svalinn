@@ -27,7 +27,7 @@ def rows(path):
 
 
 with tempfile.TemporaryDirectory(prefix="svalinn-process-") as tmp:
-    base = Path(tmp)
+    base = Path(tmp).resolve(strict=True)
     root, store, log = base/"watch", base/"store", base/"events.jsonl"
     root.mkdir()
     subprocess.run([exe, "--store", store, "update", "--feed", fixture/"feed",
@@ -42,7 +42,11 @@ with tempfile.TemporaryDirectory(prefix="svalinn-process-") as tmp:
         try:
             deadline = time.monotonic() + 15
             while not any(r["event"] == "ready" for r in rows(log)):
-                if watcher.poll() is not None or time.monotonic() >= deadline:
+                if watcher.poll() is not None:
+                    _, err = watcher.communicate(timeout=5)
+                    raise RuntimeError(f"watch exited before ready (exit {watcher.returncode}): "
+                                       + err.decode("utf8", errors="replace").replace(canary, "[redacted]")[:300])
+                if time.monotonic() >= deadline:
                     raise RuntimeError("watcher did not become ready")
                 time.sleep(.02)
             start = time.monotonic()

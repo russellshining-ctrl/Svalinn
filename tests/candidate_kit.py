@@ -17,6 +17,8 @@ if os.name == "nt":
     scripts.append("windows_inventory")
 elif sys.platform == "linux":
     scripts.append("linux_inventory")
+elif sys.platform == "darwin":
+    scripts.append("macos_inventory")
 allowed = bins | {"START-HERE.txt", "LICENSE-MIT", "LICENSE-APACHE", demo+"fixture.pub",
                  *(demo+"feed/"+s for s in ("manifest.json", "manifest.json.sig",
                     "threat_intel.sqlite.zst", "yara_rules.tar.zst")),
@@ -45,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="svalinn-unpacked-") as tmp, ZipFile(arc
     for script in scripts:
         cmd = [sys.executable, str(root/"tests"/(script+".py")), str(root/"bin"/("svalinn"+suffix))]
         print(">", *cmd, flush=True)
-        result = subprocess.run(cmd, cwd=root, timeout=240 if script == "linux_inventory" else 100)
+        result = subprocess.run(cmd, cwd=root, timeout=240 if script.endswith("_inventory") else 100)
         print("exit=", result.returncode, flush=True)
         result.check_returncode()
     print("PASS: extracted kit runs without workspace binaries, source tree or external feed")
