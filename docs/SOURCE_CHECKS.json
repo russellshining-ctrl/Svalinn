@@ -1,0 +1,68 @@
+[
+  {
+    "url": "https://docs.rs/yara-x/1.25.0/yara_x/struct.Scanner.html",
+    "status": 200,
+    "marker": "set_timeout",
+    "found": true
+  },
+  {
+    "url": "https://docs.rs/rusqlite/0.43.0/rusqlite/struct.Connection.html",
+    "status": 200,
+    "marker": "open_with_flags",
+    "found": true
+  },
+  {
+    "url": "https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/struct.VerifyingKey.html",
+    "status": 200,
+    "marker": "verify_strict",
+    "found": true
+  },
+  {
+    "url": "https://docs.rs/zstd/0.13.6/zstd/stream/read/struct.Decoder.html",
+    "status": 200,
+    "marker": "Decoder",
+    "found": true
+  },
+  {
+    "url": "https://docs.rs/sysinfo/0.40.4/sysinfo/struct.System.html",
+    "status": 200,
+    "marker": "refresh_processes",
+    "found": true
+  },
+  {
+    "url": "https://docs.rs/notify/9.0.0/notify/trait.Watcher.html",
+    "status": 200,
+    "marker": "watch",
+    "found": true
+  },
+  {
+    "url": "https://ossf.github.io/osv-schema/",
+    "status": 200,
+    "marker": "last_affected",
+    "found": true
+  },
+  {
+    "url": "https://nvd.nist.gov/developers/start-here",
+    "status": 200,
+    "marker": "rate limit",
+    "found": false
+  },
+  {
+    "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+    "status": 200,
+    "marker": "Catalog",
+    "found": true
+  },
+  {
+    "url": "https://bazaar.abuse.ch/api/",
+    "status": 200,
+    "marker": "Auth-Key",
+    "found": true
+  },
+  {
+    "url": "https://threatfox.abuse.ch/api/",
+    "status": 200,
+    "marker": "Auth-Key",
+    "found": true
+  }
+]

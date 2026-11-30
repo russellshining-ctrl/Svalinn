@@ -1,0 +1,190 @@
+{
+  "entries": [
+    "AGENTS.md",
+    "docs",
+    "M1_WORKFLOW_PROMPT.md",
+    "MILESTONE_1_WORKFLOW.md"
+  ],
+  "commands": [
+    {
+      "command": [
+        "git",
+        "--version"
+      ],
+      "exit": 0,
+      "stdout": "git version 2.56.1.windows.1\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "git",
+        "rev-parse",
+        "--show-toplevel"
+      ],
+      "exit": 0,
+      "stdout": "<USER_HOME>/Documents/New project\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "git",
+        "status",
+        "--short",
+        "--",
+        "."
+      ],
+      "exit": 0,
+      "stdout": "?? ./\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "git",
+        "remote"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "git",
+        "log",
+        "-1",
+        "--oneline"
+      ],
+      "exit": 128,
+      "stdout": "",
+      "stderr": "fatal: your current branch 'master' does not have any commits yet\n"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\rustup.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\rustc.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\cargo.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\rustfmt.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\cargo-clippy.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\cl.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "<USER_HOME>\\.cargo\\bin\\link.exe",
+        "--version"
+      ],
+      "exit": null,
+      "error": "[WinError 2] 系統找不到指定的檔案。"
+    },
+    {
+      "command": [
+        "C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe",
+        "-products",
+        "*",
+        "-requires",
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-property",
+        "installationPath"
+      ],
+      "exit": 0,
+      "stdout": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\n",
+      "stderr": ""
+    }
+  ],
+  "dependencies": [
+    [
+      "yara-x",
+      "1.25.0",
+      "1.95.0",
+      "BSD-3-Clause",
+      "https://crates.io/api/v1/crates/yara-x"
+    ],
+    [
+      "rusqlite",
+      "0.43.0",
+      "1.89.0",
+      "MIT",
+      "https://crates.io/api/v1/crates/rusqlite"
+    ],
+    [
+      "ed25519-dalek",
+      "3.0.0",
+      "1.85",
+      "BSD-3-Clause",
+      "https://crates.io/api/v1/crates/ed25519-dalek"
+    ],
+    [
+      "zstd",
+      "0.13.6",
+      "1.64",
+      "BSD-3-Clause",
+      "https://crates.io/api/v1/crates/zstd"
+    ],
+    [
+      "sysinfo",
+      "0.40.4",
+      "1.95",
+      "MIT",
+      "https://crates.io/api/v1/crates/sysinfo"
+    ],
+    [
+      "notify",
+      "9.0.0",
+      "1.91",
+      "CC0-1.0",
+      "https://crates.io/api/v1/crates/notify"
+    ],
+    [
+      "tokio",
+      "1.54.1",
+      "1.85",
+      "MIT",
+      "https://crates.io/api/v1/crates/tokio"
+    ],
+    [
+      "clap",
+      "4.6.10",
+      "1.85",
+      "MIT OR Apache-2.0",
+      "https://crates.io/api/v1/crates/clap"
+    ]
+  ],
+  "stable_channel": "1.100.1 (20ddd0171 2026-11-25)"
+}
