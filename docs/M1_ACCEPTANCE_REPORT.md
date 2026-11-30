@@ -108,3 +108,20 @@ PR run 46406127419 for 2d8078ed603f7c1443b81dfb494a2f389ba1e11a completed succes
 Use `edr-intel-builder build --online --osv-id ADVISORY --nvd-id CVE` with the usual fixture, seed, timestamps, sequence and output arguments. Default is all five sources; explicitly set `--sources public` for OSV/NVD/KEV alone. One transaction and one signed bundle; both modes include synthetic detection fixtures. The full build queries only abuse.ch metadata, requires ABUSECH_AUTH_KEY and does not silently downgrade. Port-specific observations are counted, never broadened; overlaps retain the first indexed rule and record alternate provider evidence without extending its TTL.
 
 Windows opt-in rehearsal: `python tests/combined_signed_stage.py BIN_DIR` verified missing-key cleanup and installation of signed sequence 81. OSV, NVD and CISA agreed on KEV due date 2021-12-24 for CVE-2021-44228. No abuse.ch credential was available; provider overlap/port handling tested with synthetic metadata only. No feeds published. Offline workspace: 53 passed, 1 opt-in ignored; post-write regression: six alerts, 281–312 ms, byte-identical restoration. Not VM acceptance or a release.
+
+
+### Task 1.6: dedicated guest evidence for product commit 9bbb93b
+
+Tested revision: `9bbb93b7fd0e15f30abf796fefec69e5200d6793`. This evidence update is documentation-only. **M1 is not signed off.**
+
+| Environment | Observed result | Limit |
+| --- | --- | --- |
+| Ubuntu 24.04.5 x86_64, dedicated VMware guest, disconnected NIC | Non-root run: six benign fixture writes alerted in 188.191-201.781 ms; audit and isolate both stopped with zero pending and zero drops/rescans. Restore refused to overwrite an occupied destination; successful restore reproduced the fixture SHA-256. | Measures six controlled writes, not every write or pre-execution prevention. |
+| Same guest, recovery | Monitor crash/restart preserved the acknowledged log. Across a real guest OS reboot (distinct boot IDs), seven store files remained byte-identical. Tampered update rejected; prior state still reported both IOC and YARA hits. Package observations matched 664 dpkg-query entries. | Process polling saw the long-lived child but missed all five short-lived children. |
+| Windows dedicated VMware guest | Offline guest test medium prepared. No verified guest test transcript. | Boot and host rehearsal are not guest acceptance. |
+| macOS dedicated guest | No dedicated guest result. | Hosted macOS CI is not a substitute. |
+| GitHub Actions on the tested revision | Contract run 46411348823 passed Windows/Linux/macOS. Native package rehearsal run 46411348785 passed all three. | Approval and actual packaging jobs skipped. No publication or independent sign-off. |
+
+Baseline and reboot evidence: PR #1 comment 7277901504. Full five-provider live intake remains unverified without the abuse.ch credential. Independent review, approved staging and release remain open.
+
+**Bounded-resource run.** The same three endpoint binaries and test script matched the archived inputs by SHA-256. The non-root systemd service ran `tests/postwrite_e2e.py` at a one-CPU quota, 384 MiB memory limit and zero swap allowance. All six observed alerts arrived in 191.238-206.574 ms, with no pending or dropped/rescanned events at shutdown and byte-identical restore. For the harness and its children together: 0.696 CPU-seconds, 15,294,464 bytes peak memory, 32,768 bytes block reads and 147,456 bytes block writes. Memory and I/O were read from live cgroup v2 files; unset systemd summary fields were not interpreted as zero. These are single-run measurements, not a disk-capacity stress test or long-run false-positive assessment. Two earlier instrumentation attempts did not produce passing evidence. See `M1_UBUNTU_VM_RESOURCE_RECEIPT.json` for exact counters, hashes and latency samples.

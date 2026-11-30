@@ -1,0 +1,42 @@
+{
+  "tested_commit": "9bbb93b7fd0e15f30abf796fefec69e5200d6793",
+  "platform": "Ubuntu 24.04.5 LTS x86_64",
+  "hypervisor": "VMware Workstation",
+  "source_ova_sha256": "ce599f89777c6eaa1a3156698f004b7938dcc16680132d5f10da1269770e74a2",
+  "run": "a36c14abd8d2425d97191dd33da61e78",
+  "guest_artifact_sha256": {
+    "svalinn": "1e21adecafcc9de47e8e46b61a0aaa4998c2e0cafa5d36f290bac3d9c155b2f8",
+    "svalinn-scan-worker": "c64ef33907634ab1c867f46a4ce5b2bfeb78bba1be92fc95b0573453f1947d72",
+    "svalinn-validate": "be03f7bc46d17e650ea9aac250d7d34a2755497f31c088de2e0d96e5b6dec716",
+    "tests/postwrite_e2e.py": "70ff24c6b2a58f8f2d5ab57cf42bbe254de741da0d90b6b6423f8f2efb85e7c1"
+  },
+  "postwrite_latency_ms": [
+    206.574,
+    203.318,
+    193.842,
+    191.376,
+    191.238,
+    191.735
+  ],
+  "restored_sha256": "aef6b1029b16b710fc1cc5f98f1db5530299aa411c092852e717db3b02e2d3c2",
+  "audit_and_isolate_zero_pending_and_drops": true,
+  "scope": "systemd service cgroup: Python acceptance harness and endpoint subprocesses, not whole VM or steady-state agent",
+  "systemd_properties": {
+    "Result": "success",
+    "ExecMainStatus": "0",
+    "MemoryPeak": "[not set]",
+    "CPUUsageNSec": "695941000",
+    "IOReadBytes": "[not set]",
+    "IOWriteBytes": "[not set]",
+    "CPUQuotaPerSecUSec": "1s",
+    "MemoryMax": "402653184",
+    "MemorySwapMax": "0"
+  },
+  "serial_capture_sha256": "39579de7b3c0715fa708f0e66045c5880e5ebc398416b21adb5bdb7868905638",
+  "previous_baseline_log_sha256": "eba87bdb7b8b78bb3344381b67be061c3b230758893cb8ad656d2530c71e3390",
+  "previous_reboot_log_sha256": "768183ab6ad8e2f9b32e91e5e0d05e4108b5795eb81983a75d4603b2cf5425cd",
+  "cgroup_v2_memory_peak_bytes": 15294464,
+  "block_device_counters": [
+    "8:0 rbytes=32768 wbytes=147456 rios=8 wios=10 dbytes=0 dios=0"
+  ]
+}
