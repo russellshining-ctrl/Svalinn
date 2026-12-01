@@ -194,8 +194,14 @@ pub fn install(root: &Path, feed: &Feed, key: &VerifyingKey, worker: &Path) -> R
     }
     fs::write(path.join("manifest.json"), &raw)?;
     fs::write(path.join("manifest.json.sig"), sig)?;
-    let mut child = Command::new(worker)
-        .env_remove("SVALINN_GITHUB_TOKEN")
+    let mut command = Command::new(worker);
+    command.env_clear();
+    #[cfg(windows)]
+    command.env(
+        "SystemRoot",
+        std::env::var_os("SystemRoot").context("missing SystemRoot")?,
+    );
+    let mut child = command
         .arg(&path)
         .arg(m.sequence.to_string())
         .stdin(Stdio::null())

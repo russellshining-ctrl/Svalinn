@@ -58,9 +58,27 @@ fn digest(p: &Path) -> Result<String> {
 fn valid_name(n: &str) -> Result<()> {
     ensure!(
         !n.is_empty()
+            && !n.ends_with([' ', '.'])
             && !n.contains(['/', '\\', ':'])
             && Path::new(n).file_name().and_then(|s| s.to_str()) == Some(n),
         "invalid basename"
+    );
+    // Win32 interprets the first component as a device even with extensions.
+    let stem = n
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    ensure!(
+        !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            && !port.is_some_and(
+                |p| matches!(p.as_bytes(), [b'0'..=b'9']) || matches!(p, "¹" | "²" | "³")
+            ),
+        "reserved device name"
     );
     Ok(())
 }
@@ -205,6 +223,37 @@ mod tests {
         assert_eq!(fs::read(&p)?, b"one");
         assert!(restore(&root, &vault, id).is_err());
         Ok(())
+    }
+    #[test]
+    fn names_reject_windows_aliases_on_every_platform() {
+        for name in [
+            "CON",
+            "con.txt",
+            "pRn.log.gz",
+            "AuX",
+            "NUL .txt",
+            "a ",
+            "a.",
+            "COM¹.txt",
+            "lpt³",
+        ] {
+            assert!(valid_name(name).is_err(), "{name}");
+        }
+        for digit in 0..=9 {
+            for name in [format!("com{digit}"), format!("LpT{digit}.log")] {
+                assert!(valid_name(&name).is_err(), "{name}");
+            }
+        }
+        for name in [
+            ".config",
+            "console.txt",
+            "com10",
+            "lpt",
+            "sample name.txt",
+            "x.con",
+        ] {
+            assert!(valid_name(name).is_ok(), "{name}");
+        }
     }
     #[test]
     fn names_are_single_components() {

@@ -111,4 +111,4 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' 'SVALINN-OFFLINE-DEMO-14A' > "$RUNNER_TEMP/sample.txt"
-          target/debug/svalinn --store "$RUNNER_TEMP/endpoint" scan-file "$RUNNER_TEMP/sample.txt" | jq -e '([.alerts[].category] | sort) == ["IocHit","YaraMatch"]'
+          target/debug/svalinn --store "$RUNNER_TEMP/endpoint" scan-file "$RUNNER_TEMP/sample.txt" | python3 -c 'import json, sys; categories = sorted(a["category"] for a in json.load(sys.stdin)["alerts"]); sys.exit(0 if categories == ["IocHit", "YaraMatch"] else f"unexpected alert categories: {categories!r}")'

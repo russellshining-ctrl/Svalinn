@@ -26,10 +26,14 @@ pub fn scan_file(
     );
     let start = Instant::now();
     let out = tempfile::tempfile()?;
-    let mut child = Command::new(worker)
-        .env_remove("SVALINN_GITHUB_TOKEN")
-        .env_remove("NVD_API_KEY")
-        .env_remove("ABUSECH_AUTH_KEY")
+    let mut command = Command::new(worker);
+    command.env_clear();
+    #[cfg(windows)]
+    command.env(
+        "SystemRoot",
+        std::env::var_os("SystemRoot").context("missing SystemRoot")?,
+    );
+    let mut child = command
         .arg(store)
         .arg(file)
         .arg(timeout.as_secs().max(1).to_string())
