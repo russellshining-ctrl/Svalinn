@@ -1,0 +1,1 @@
+[{"id":"OSV-FIXTURE-WIDGET","aliases":["CVE-2099-90001"],"affected":[{"package":{"ecosystem":"crates.io","name":"demo-widget"},"versions":[],"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"2.0.0"}]}]}]}]

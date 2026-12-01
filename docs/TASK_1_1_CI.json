@@ -1,0 +1,223 @@
+{
+  "sha": "775420841bbf8ec16291be024275187f8fb02ffa",
+  "run": "https://github.com/russellshining-ctrl/Svalinn/actions/runs/46379944787",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "name": "verify (windows-latest)",
+      "html_url": "https://github.com/russellshining-ctrl/Svalinn/actions/runs/46379944787/job/141716382061",
+      "conclusion": "success",
+      "completed_at": "2026-11-30T08:15:23Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-11-30T08:14:18Z",
+          "completed_at": "2026-11-30T08:14:19Z"
+        },
+        {
+          "name": "Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-11-30T08:14:19Z",
+          "completed_at": "2026-11-30T08:14:24Z"
+        },
+        {
+          "name": "Run rustup show active-toolchain",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-11-30T08:14:24Z",
+          "completed_at": "2026-11-30T08:14:36Z"
+        },
+        {
+          "name": "Run cargo fmt --all -- --check",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-11-30T08:14:36Z",
+          "completed_at": "2026-11-30T08:14:37Z"
+        },
+        {
+          "name": "Run cargo clippy --locked --workspace --all-targets -- -D warnings",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-11-30T08:14:37Z",
+          "completed_at": "2026-11-30T08:15:08Z"
+        },
+        {
+          "name": "Run cargo test --locked --workspace",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-11-30T08:15:08Z",
+          "completed_at": "2026-11-30T08:15:19Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-11-30T08:15:19Z",
+          "completed_at": "2026-11-30T08:15:21Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-11-30T08:15:21Z",
+          "completed_at": "2026-11-30T08:15:21Z"
+        }
+      ]
+    },
+    {
+      "name": "verify (ubuntu-latest)",
+      "html_url": "https://github.com/russellshining-ctrl/Svalinn/actions/runs/46379944787/job/141716382571",
+      "conclusion": "success",
+      "completed_at": "2026-11-30T08:14:47Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-11-30T08:14:17Z",
+          "completed_at": "2026-11-30T08:14:18Z"
+        },
+        {
+          "name": "Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-11-30T08:14:18Z",
+          "completed_at": "2026-11-30T08:14:19Z"
+        },
+        {
+          "name": "Run rustup show active-toolchain",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-11-30T08:14:19Z",
+          "completed_at": "2026-11-30T08:14:26Z"
+        },
+        {
+          "name": "Run cargo fmt --all -- --check",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-11-30T08:14:26Z",
+          "completed_at": "2026-11-30T08:14:27Z"
+        },
+        {
+          "name": "Run cargo clippy --locked --workspace --all-targets -- -D warnings",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-11-30T08:14:27Z",
+          "completed_at": "2026-11-30T08:14:40Z"
+        },
+        {
+          "name": "Run cargo test --locked --workspace",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-11-30T08:14:40Z",
+          "completed_at": "2026-11-30T08:14:46Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-11-30T08:14:46Z",
+          "completed_at": "2026-11-30T08:14:46Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-11-30T08:14:46Z",
+          "completed_at": "2026-11-30T08:14:46Z"
+        }
+      ]
+    },
+    {
+      "name": "verify (macos-latest)",
+      "html_url": "https://github.com/russellshining-ctrl/Svalinn/actions/runs/46379944787/job/141716382670",
+      "conclusion": "success",
+      "completed_at": "2026-11-30T08:14:37Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-11-30T08:14:17Z",
+          "completed_at": "2026-11-30T08:14:17Z"
+        },
+        {
+          "name": "Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-11-30T08:14:17Z",
+          "completed_at": "2026-11-30T08:14:18Z"
+        },
+        {
+          "name": "Run rustup show active-toolchain",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-11-30T08:14:18Z",
+          "completed_at": "2026-11-30T08:14:24Z"
+        },
+        {
+          "name": "Run cargo fmt --all -- --check",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-11-30T08:14:24Z",
+          "completed_at": "2026-11-30T08:14:24Z"
+        },
+        {
+          "name": "Run cargo clippy --locked --workspace --all-targets -- -D warnings",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-11-30T08:14:24Z",
+          "completed_at": "2026-11-30T08:14:31Z"
+        },
+        {
+          "name": "Run cargo test --locked --workspace",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-11-30T08:14:31Z",
+          "completed_at": "2026-11-30T08:14:34Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-11-30T08:14:34Z",
+          "completed_at": "2026-11-30T08:14:34Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-11-30T08:14:34Z",
+          "completed_at": "2026-11-30T08:14:34Z"
+        }
+      ]
+    }
+  ]
+}

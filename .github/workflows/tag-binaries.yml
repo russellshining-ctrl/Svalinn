@@ -1,0 +1,84 @@
+name: Approved native endpoint packages
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/tag-binaries.yml'
+      - 'tools/tag_candidate.py'
+      - 'tools/package_candidate.py'
+      - 'tests/tag_package_gate.py'
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: svalinn-binary-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  approval:
+    if: github.repository == 'russellshining-ctrl/Svalinn' && github.ref_type == 'tag' && github.ref_protected && github.run_attempt == '1' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: svalinn-binary-packaging
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify independent approval, protected main tip and exact tag target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          d="$(mktemp -d)"
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" > "$d/branch.json"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" > "$d/tag.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" > "$d/reviews.json"
+          python3 tools/tag_candidate.py check "$GITHUB_REF_NAME" "$GITHUB_SHA" "$GITHUB_ACTOR" "$d"
+  package:
+    needs: approval
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: cargo build --release --locked -p edr-agent -p edr-updater -p edr-scanner --bins
+      - name: Exercise binaries extracted from the distributable
+        shell: bash
+        run: python3 tools/tag_candidate.py pack target/release artifacts "$GITHUB_REF_NAME" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Svalinn-${{ github.ref_name }}-${{ matrix.os }}-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
+
+  rehearsal:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: cargo build --release --locked -p edr-agent -p edr-updater -p edr-scanner --bins
+      - name: Test the same package path without a tag, environment, secrets or upload
+        shell: bash
+        run: python3 tools/tag_candidate.py pack target/release rehearsal-output v0.0.0 "$GITHUB_SHA"

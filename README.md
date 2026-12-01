@@ -1,27 +1,66 @@
 # Svalinn
+Rust 端點偵測工具。Windows 本機開發版，**不是防毒服務，也不是執行前阻擋**。只使用有權測試的資料夾及無害樣本。附帶的離線情報只用於示範，不能判定真實端點安全。
 
-跨平台 Rust 端點偵測工程。Task 1.1 只提供 workspace、型別與資料契約；此版本不能掃描檔案、判斷端點是否安全、更新情報或阻斷程序。
+## 開始（PowerShell）
+從專案根目錄執行。先安裝本專案鎖定的 Rust 工具鏈及原生編譯工具，或使用隨附開發版二進位。三個程式 `svalinn`、`svalinn-validate`、`svalinn-scan-worker` 必須放在同一可信目錄。
+```powershell
+cargo build --locked --workspace
+$bin = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR debug } else { 'target/debug' }
+$agent = Join-Path $bin svalinn.exe
+# 建立全新、僅供本次測試的工作目錄；不要使用下載、共用或系統目錄。
+$demo = Join-Path $env:LOCALAPPDATA ("Svalinn/demo-" + [guid]::NewGuid())
+$inbox = Join-Path $demo inbox; $vault = Join-Path $demo vault; $store = Join-Path $demo store
+New-Item -ItemType Directory -Path $inbox,$vault -Force | Out-Null
+& $agent --store $store update --feed docs/TASK_1_4A_DEMO/feed --public-key docs/TASK_1_4A_DEMO/fixture.pub
+& $agent --store $store --jsonl "$demo/events.jsonl" watch $inbox --quarantine $vault
+```
+等到出現 `ready`，在另一個 PowerShell 把下列純文字寫到上面顯示的監控目錄。省略 `--quarantine` 時只產生警報，不移動檔案。
+```powershell
+[IO.File]::WriteAllText((Join-Path $inbox 'demo.txt'), 'SVALINN-OFFLINE-DEMO-14A')
+```
+第二個視窗需把 `$inbox` 設為第一個視窗的實際目錄。隔離成功會輸出案件 ID。**先按 Ctrl+C 停止監控**，以免復原後再次命中。
+```powershell
+$id = (Get-Content "$demo/events.jsonl" | ConvertFrom-Json | Where-Object event -eq quarantined | Select-Object -Last 1).id
+& $agent restore $inbox --vault $vault $id
+Get-FileHash (Join-Path $inbox 'demo.txt') -Algorithm SHA256
+```
+`scan-file PATH` 做單次檔案偵測；`scan-vuln DIR` 讀取該目錄的 Cargo.lock / npm package-lock v2/v3。`--host` 額外讀取本機套件清單，不把清單送往情報服務。未知版本不是安全結論。退出碼：0 命令成功（包括有命中）、1 操作失敗、2 參數錯誤；watch 期間個別檔案錯誤與佇列遺失另記 JSONL。每次指定新的日誌路徑。
 
-## 驗證工程
-需要 rustup 及平台原生編譯工具（測試會編譯 SQLite）。從此資料夾執行：
+## 隔離邊界
+只觀察啟動後指定目錄的直屬檔案，不遞迴、不回掃歷史資料。125 ms 無新事件後掃描，不代表寫入者已關閉檔案。按 IOC 或 YARA 命中行動。隔離前後核對掃描的 SHA-256；保留案件記錄及同卷移動的原檔。復原會驗雜湊，若原位置已被佔用則保留隔離檔、不覆寫。要求檔案系統支援硬連結。拒絕已知硬連結、符號連結及 Windows reparse point。移動不能撤銷已開啟的控制代碼或停止已執行的程式。
+- 只支援**可信、同一使用者獨用、不被其他程序改名或替換的目錄**。隔離庫與情報庫、監控目錄互不包含，隔離庫與監控目錄在同一磁碟區。請預先設定使用者專用 ACL；程式不替你稽核 Windows ACL。隔離庫不是不可執行的沙箱，不可開啟其中的 payload。
+- 突然中斷可能留下只有 record.json 的未完成案件，或復原後原位置與隔離庫都有連結。先停監控、保留雙方檔案、比對記錄及 SHA-256；不可直接刪除原位置、不可用強制覆寫解決衝突。
+- 事件佇列有上限；遺失或作業系統要求重掃時輸出 coverage_gap，不自動補掃。短命程序可能漏報，未捕捉完整命令列。
 
-```sh
+## 重現驗證
+```powershell
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo run --locked -p edr-agent -- --version
+python tests/postwrite_e2e.py $agent
 ```
+M1 狀態見 [驗收報告](docs/M1_ACCEPTANCE_REPORT.md)。程式碼採 MIT OR Apache-2.0，不授予第三方情報的再分發權。
 
-本機隔離工具鏈的 PowerShell 設定（只改目前 shell，不需系統管理員）：
-
+## 線上情報擷取（本機測試，不改動端點）
+新版 builder 支援 fetch-online --source kev，以及 --source osv / nvd 搭配 --id；每次需指定 --out-dir 至不存在的目錄。輸出 data.json 和 receipt.json，不是可安裝的簽章 feed。使用者私有暫存目錄的實測：
 ```powershell
-$base = Join-Path $env:LOCALAPPDATA 'Svalinn\devtools'
-$env:RUSTUP_HOME = Join-Path $base 'rustup'
-$env:CARGO_HOME = Join-Path $base 'cargo'
-$env:CARGO_TARGET_DIR = Join-Path $base 'target-task11'
-$env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+python tests/online_intake_smoke.py (Join-Path $bin edr-intel-builder.exe) $env:TEMP
 ```
 
-Core 的 parse_contract 僅檢查資料格式，不驗簽；不可將其結果當成可信情報。資料庫 schema 用於建庫，端點將需以唯讀模式開啟。CI 與本機測試狀態見 docs/TASK_1_1.md。
+### 本機 abuse.ch 情報擷取（不會發布或變更端點資料庫）
+在私人父目錄執行 `edr-intel-builder fetch-online --source threatfox --out-dir NEW_DIR`；將來源換為 `malwarebazaar` 可擷取近期雜湊。兩者均無需、亦不接受 `--id`。僅從目前程序的 `ABUSECH_AUTH_KEY` 取得憑證，請勿將金鑰貼到聊天、命令列或版本庫。輸出為未簽署的 data.json 與 receipt.json。未核准再散布，不可直接交給端點或上傳至公開儲存庫。
+MalwareBazaar 查詢最近 100 筆 SHA-256；ThreatFox 查詢最近一天新增的 IOC，保留支援的 SHA-256、網域、IP 及 IP:port，絕不將指定埠擴大成整個 IP 命中。URL 等未支援項目只計數。以來源最後觀測時間（缺值時使用首次觀測）起算本地有效期 90／30 天；不以重抓時間延展。每次擷取是獨立快照，不是常駐的自動清理器；沒有連線遙測覆蓋的承諾。
 
-授權：MIT OR Apache-2.0；不適用於第三方情報的再分發權。
+### NVD 按日擷取變更
+在私人暫存目錄執行 `edr-intel-builder fetch-nvd-window --day YYYY-MM-DD --out-dir NEW_DIR`。日期是已結束的 UTC 日，查詢的是 CVE 的最後修改時間，不是發布日。每頁最多 100 筆；逐頁核對日期、識別碼、起點和總數，再一次提交 data.jsonl 與 receipt.json。憑證選用本機 NVD_API_KEY，僅發往固定 NVD API；單次工作刻意放慢連續請求，不會協調多個獨立程序，請勿平行呼叫。出錯時保留既有快照，不將部分頁面當作成功。此子命令不下載樣本、不安裝情報，也不會更新排程或自動推進同步游標。
+
+### OSV 單筆公告：本機簽章與端點驗證
+使用臨時測試金鑰與私人目錄，執行 `edr-intel-builder build-osv-staging --id GHSA-35jh-r3h4-6jhm`，其餘參數同 `build`。或執行 `python tests/osv_signed_stage.py <編譯輸出目錄>` 重現完整流程。這是 fixture 加一則真實公告的本機測試包，不是增量訂閱或可再散布的正式資料庫。
+目前僅對 npm / crates.io 單一有界 SEMVER 區間作判定；複合條件及其他版本模型記為不支援，撤回公告則拒絕建包。測試只建立鎖檔，不下載套件。
+
+### 軟體盤點與熱更新同時進行時
+一次非空的 `scan-vuln` 會固定使用同一個已安裝的情報版本。新版本啟用不會改變同一份報告後半段的判定；下一次盤點才會使用新版本。原版本若在盤點途中到期，程式會以非零狀態結束，不會自動改用另一版本補完報告。已輸出的 JSONL 是部分結果：收集端必須檢查退出碼，並用有效情報重新執行完整盤點。版本一致不代表對所有套件都有公告或足夠的判定資料。
+
+## M1 平台支援
+
+Windows x86_64、Linux x86_64 以 Tier 1（三平台矩陣中的原生 GitHub-hosted CI；本機或專用 VM 非必要）為目標；macOS arm64 以 Tier 2（原生雲端 CI）為目標。這是 Svalinn 自訂的分級，不是 Rust 官方背書，也不表示候選版已發布。哪些驗證已通過、哪些仍待補，見 [M1 平台證據表](M1_ACCEPTANCE.md)。

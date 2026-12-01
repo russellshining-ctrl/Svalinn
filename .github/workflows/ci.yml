@@ -1,5 +1,5 @@
 name: Svalinn contracts
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -7,14 +7,46 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Avoid a duplicate macOS job on feature-branch pushes; retain it on
+        # PRs, the default branch, tags, and explicit manual runs.
+        os: ${{ fromJSON((github.event_name != 'push' || github.ref_name == github.event.repository.default_branch || github.ref_type == 'tag') && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
+    # Keep native validation kits inside the unchanged 512 MiB extraction budget.
+    # Omit debug symbols only: debug assertions and overflow checks stay enabled.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Verify checkout bytes for the schema and signed fixture
+        shell: bash
+        run: python3 tests/schema_checkout.py
+      - name: Reject unapproved tag packaging inputs (offline)
+        shell: bash
+        run: python3 -I tests/tag_package_gate.py
+      - name: Record native platform and architecture
+        shell: bash
+        run: python3 -c "import platform; print(platform.system(), platform.release(), platform.machine())"
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace
+      - name: Keep a single inventory snapshot during concurrent signed update
+        shell: bash
+        run: |
+          python3 tests/inventory_hot_update.py target/debug
+          python3 tests/inventory_hot_update.py target/debug --expire
+      - name: Package native candidate and benign validation fixtures
+        shell: bash
+        run: python3 tools/package_candidate.py --bin-dir target/debug --output target/svalinn-local-kit.zip
+      - name: Verify extracted kit (post-write, quarantine, process polling and restart)
+        shell: bash
+        run: python3 tests/candidate_kit.py target/svalinn-local-kit.zip
+      - name: Measure benign Windows burst and constrained-memory workloads
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python3 tests/windows_watch_load.py target/debug/svalinn.exe

@@ -1,0 +1,28 @@
+# Read-only integration smoke. Not a release or signing workflow.
+name: Online intelligence intake check
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: svalinn-intake-check
+  cancel-in-progress: false
+jobs:
+  intake:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --workspace
+      - name: Validate three sources and receipts; do not upload source data
+        run: python3 tests/online_intake_smoke.py target/debug/edr-intel-builder "$RUNNER_TEMP"
+      - name: Install signed live KEV staging bundle and reject corrupted copies
+        run: python3 tests/kev_signed_stage.py target/debug
+      - name: Check completed UTC day of NVD modifications
+        run: python3 tests/nvd_window_smoke.py target/debug/edr-intel-builder "$(date -u -d yesterday +%F)"
+      - name: Verify signed single-advisory NVD staging and reject tampering
+        run: python3 tests/nvd_signed_stage.py target/debug
