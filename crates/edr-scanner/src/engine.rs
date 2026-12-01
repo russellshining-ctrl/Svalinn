@@ -51,30 +51,7 @@ pub(crate) fn run() -> Result<Vec<Alert>> {
             json!({"source":source,"path":file.to_string_lossy(),"sha256":hash,"sequence":i.seq}),
         ));
     }
-    let mut files = vec![];
-    for e in fs::read_dir(&i.dir)? {
-        let e = e?;
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("source-") && name.ends_with(".yar") {
-            ensure!(e.file_type()?.is_file(), "RULES: invalid source");
-            files.push(e.path());
-        }
-    }
-    ensure!(
-        !files.is_empty() && files.len() <= 1024,
-        "RULES: invalid source count"
-    );
-    files.sort();
-    let mut c = yara_x::Compiler::new();
-    c.enable_includes(false);
-    for p in files {
-        ensure!(fs::metadata(&p)?.len() <= 1048576, "LIMIT: rule size");
-        c.add_source(fs::read_to_string(p)?.as_str())
-            .map_err(|_| anyhow::anyhow!("RULES: compilation failed"))?;
-    }
-    let rules = c.build();
-    ensure!(rules.iter().next().is_some(), "RULES: empty");
+    let rules = load_rules(&i.dir)?;
     let mut s = yara_x::Scanner::new(&rules);
     s.set_timeout(Duration::from_secs(seconds));
     let matches = s.scan(&bytes).context("YARA: scan failed")?;
@@ -103,4 +80,62 @@ pub(crate) fn run() -> Result<Vec<Alert>> {
         alerts.push(make(Category::YaraMatch,sev,format!("YARA {ns}:{name}"),json!({"namespace":ns,"rule_name":name,"source":meta.4,"malware_family":meta.2,"mitre_attack":meta.3,"sha256":hash,"sequence":i.seq,"path":file.to_string_lossy()})));
     }
     Ok(alerts)
+}
+
+// Only read validator-created files from the committed, trusted local store.
+// Older installations have no producer metadata; use their verified sources.
+fn bounded_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(meta.is_file() && meta.len() <= limit, "invalid cache file");
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "cache grew");
+    Ok(bytes)
+}
+fn cached_rules(dir: &Path) -> Result<yara_x::Rules> {
+    let meta = bounded_file(&dir.join("rules.cache.meta"), 128)?;
+    let (version, digest) = std::str::from_utf8(&meta)?
+        .split_once(' ')
+        .context("invalid cache metadata")?;
+    ensure!(
+        version == yara_x::VERSION,
+        "cache producer version mismatch"
+    );
+    let bytes = bounded_file(&dir.join("rules.cache"), 64 * 1024 * 1024)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == digest,
+        "cache digest mismatch"
+    );
+    Ok(yara_x::Rules::deserialize(bytes)?)
+}
+
+fn load_rules(dir: &Path) -> Result<yara_x::Rules> {
+    if let Ok(rules) = cached_rules(dir) {
+        return Ok(rules);
+    }
+    let mut files = vec![];
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("source-") && name.ends_with(".yar") {
+            ensure!(e.file_type()?.is_file(), "RULES: invalid source");
+            files.push(e.path());
+        }
+    }
+    ensure!(
+        !files.is_empty() && files.len() <= 1024,
+        "RULES: invalid source count"
+    );
+    files.sort();
+    let mut c = yara_x::Compiler::new();
+    c.enable_includes(false);
+    for p in files {
+        ensure!(fs::metadata(&p)?.len() <= 1048576, "LIMIT: rule size");
+        c.add_source(fs::read_to_string(p)?.as_str())
+            .map_err(|_| anyhow::anyhow!("RULES: compilation failed"))?;
+    }
+    let rules = c.build();
+    ensure!(rules.iter().next().is_some(), "RULES: empty");
+    Ok(rules)
 }

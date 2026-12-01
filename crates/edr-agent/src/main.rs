@@ -237,8 +237,8 @@ fn watch(
                 }
                 let alerts = scan(store, &p)?;
                 let hash = alerts
-                    .first()
-                    .and_then(|a| a.details_json["sha256"].as_str());
+                    .iter()
+                    .find_map(|a| a.details_json["sha256"].as_str());
                 log.emit(json!({"event":"scan","path":p,"alerts":alerts}))?;
                 if let (Some(v), Some(h)) = (vault, hash) {
                     let id = vault::isolate(root, v, &p, h)?;

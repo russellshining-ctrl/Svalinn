@@ -62,6 +62,27 @@ impl Lab {
     }
 }
 #[test]
+fn cache_requires_matching_local_version_and_digest() -> Result<()> {
+    let l = Lab::new()?;
+    let source = l.dir.join("source-demo.yar");
+    let text = fs::read_to_string(&source)?;
+    let bytes = yara_x::compile(text.as_str())?.serialize()?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let meta = l.dir.join("rules.cache.meta");
+    fs::write(l.dir.join("rules.cache"), &bytes)?;
+    fs::write(&meta, format!("{} {digest}", yara_x::VERSION))?;
+    fs::remove_file(&source)?;
+    assert_eq!(l.run()?.len(), 2); // cache hit, no sources available
+    fs::write(&meta, format!("0.0.0 {digest}"))?;
+    assert!(l.run().is_err());
+    fs::write(&source, &text)?;
+    assert_eq!(l.run()?.len(), 2); // incompatible cache, recompile
+    fs::write(&meta, format!("{} {digest}", yara_x::VERSION))?;
+    fs::write(l.dir.join("rules.cache"), b"corrupted")?;
+    assert_eq!(l.run()?.len(), 2); // damaged cache, recompile
+    Ok(())
+}
+#[test]
 fn dual_detection_and_clean_control() -> Result<()> {
     let l = Lab::new()?;
     let a = l.run()?;

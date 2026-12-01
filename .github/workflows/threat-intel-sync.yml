@@ -82,11 +82,14 @@ jobs:
           printf '%s' "$STAGING_PUBLIC_B64" | base64 --decode > "$RUNNER_TEMP/staging.pub"
           target/debug/svalinn --store "$RUNNER_TEMP/installed" update --feed "$RUNNER_TEMP/published" --public-key "$RUNNER_TEMP/staging.pub"
   endpoint:
+    defaults:
+      run:
+        shell: bash
     needs: stage
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:

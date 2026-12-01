@@ -2,6 +2,7 @@
 //! Internal helper. Invoked only on already authenticated artifacts in private staging.
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -158,7 +159,14 @@ fn rules(dir: &Path, budget: u64) -> Result<()> {
     }
     let compiled = compiler.build();
     ensure!(compiled.iter().next().is_some(), "RULES: no usable rules");
-    File::create_new(dir.join("rules.cache"))?.write_all(&compiled.serialize()?)?;
+    let bytes = compiled.serialize()?;
+    File::create_new(dir.join("rules.cache"))?.write_all(&bytes)?;
+    write!(
+        File::create_new(dir.join("rules.cache.meta"))?,
+        "{} {:x}",
+        yara_x::VERSION,
+        Sha256::digest(&bytes)
+    )?;
     Ok(())
 }
 fn main() -> Result<()> {

@@ -27,6 +27,9 @@ pub fn scan_file(
     let start = Instant::now();
     let out = tempfile::tempfile()?;
     let mut child = Command::new(worker)
+        .env_remove("SVALINN_GITHUB_TOKEN")
+        .env_remove("NVD_API_KEY")
+        .env_remove("ABUSECH_AUTH_KEY")
         .arg(store)
         .arg(file)
         .arg(timeout.as_secs().max(1).to_string())

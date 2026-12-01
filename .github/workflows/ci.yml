@@ -22,10 +22,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify checkout bytes for the schema and signed fixture
+        shell: bash
         run: python3 tests/schema_checkout.py
       - name: Reject unapproved tag packaging inputs (offline)
+        shell: bash
         run: python3 -I tests/tag_package_gate.py
       - name: Record native platform and architecture
+        shell: bash
         run: python3 -c "import platform; print(platform.system(), platform.release(), platform.machine())"
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
@@ -33,15 +36,17 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace
       - name: Keep a single inventory snapshot during concurrent signed update
+        shell: bash
         run: |
           python3 tests/inventory_hot_update.py target/debug
           python3 tests/inventory_hot_update.py target/debug --expire
       - name: Package native candidate and benign validation fixtures
-        shell: pwsh
+        shell: bash
         run: python3 tools/package_candidate.py --bin-dir target/debug --output target/svalinn-local-kit.zip
       - name: Verify extracted kit (post-write, quarantine, process polling and restart)
-        shell: pwsh
+        shell: bash
         run: python3 tests/candidate_kit.py target/svalinn-local-kit.zip
       - name: Measure benign Windows burst and constrained-memory workloads
         if: runner.os == 'Windows'
+        shell: bash
         run: python3 tests/windows_watch_load.py target/debug/svalinn.exe

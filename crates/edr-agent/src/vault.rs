@@ -100,6 +100,12 @@ pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str) -> Result
         }
         anyhow::bail!("raced write: inspect case {id}; not a confirmed quarantine");
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&blob, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("payload moved but chmod failed: inspect case {id}"))?;
+    }
     Ok(id)
 }
 const RECORD_LIMIT: u64 = 64 * 1024; // exclusive, including any trailing whitespace
@@ -182,6 +188,11 @@ mod tests {
         let id = isolate(&root, &vault, &p, &hash)?;
         assert!(!p.exists());
         let blob = vault.join(id.to_string()).join("payload.blob");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&blob)?.permissions().mode() & 0o7777, 0o600);
+        }
         fs::write(&blob, b"corrupted")?;
         assert!(restore(&root, &vault, id).is_err());
         assert!(!p.exists());
