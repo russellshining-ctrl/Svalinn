@@ -71,10 +71,14 @@ pub fn scan_file(
     }
 }
 mod intel;
+pub mod pool;
 pub use intel::lookup_domain;
 mod engine;
 #[doc(hidden)]
 pub fn worker_main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--serve")) {
+        return pool::serve();
+    }
     let res = engine::run().map_err(|e| format!("{e:#}"));
     serde_json::to_writer(std::io::stdout().lock(), &res)?;
     Ok(())

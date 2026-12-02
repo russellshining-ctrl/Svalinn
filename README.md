@@ -1,6 +1,8 @@
 # Svalinn
 Rust 端點偵測工具。Windows 本機開發版，**不是防毒服務，也不是執行前阻擋**。只使用有權測試的資料夾及無害樣本。附帶的離線情報只用於示範，不能判定真實端點安全。
 
+想用視窗逐項核對並核准／拒絕提案，可使用 [16 語桌面審批介面與啟動說明](docs/M2_5_CONSOLE.md)。
+
 ## 開始（PowerShell）
 從專案根目錄執行。先安裝本專案鎖定的 Rust 工具鏈及原生編譯工具，或使用隨附開發版二進位。三個程式 `svalinn`、`svalinn-validate`、`svalinn-scan-worker` 必須放在同一可信目錄。
 ```powershell
@@ -18,13 +20,20 @@ New-Item -ItemType Directory -Path $inbox,$vault -Force | Out-Null
 ```powershell
 [IO.File]::WriteAllText((Join-Path $inbox 'demo.txt'), 'SVALINN-OFFLINE-DEMO-14A')
 ```
-第二個視窗需把 `$inbox` 設為第一個視窗的實際目錄。隔離成功會輸出案件 ID。**先按 Ctrl+C 停止監控**，以免復原後再次命中。
+第二個視窗使用相同的 `$agent`、`$store`、`$inbox` 和 `$vault`。命中只會產生 `proposal_pending`，原檔仍在。核對清單中的檔名、雜湊與 ID，再決定是否隔離。
 ```powershell
-$id = (Get-Content "$demo/events.jsonl" | ConvertFrom-Json | Where-Object event -eq quarantined | Select-Object -Last 1).id
+& $agent --store $store proposals
+$id = Read-Host '輸入已核對的提案 UUID'
+& $agent --store $store approve $id    # 若不處置，改用 reject $id
+# 僅在回覆 PROPOSAL_APPROVED 後：到第一個視窗按 Ctrl+C，再復原。
 & $agent restore $inbox --vault $vault $id
 Get-FileHash (Join-Path $inbox 'demo.txt') -Algorithm SHA256
 ```
 `scan-file PATH` 做單次檔案偵測；`scan-vuln DIR` 讀取該目錄的 Cargo.lock / npm package-lock v2/v3。`--host` 額外讀取本機套件清單，不把清單送往情報服務。未知版本不是安全結論。退出碼：0 命令成功（包括有命中）、1 操作失敗、2 參數錯誤；watch 期間個別檔案錯誤與佇列遺失另記 JSONL。每次指定新的日誌路徑。
+
+也可用 `daemon` 取代 `watch` 啟動前景 daemon。預設核准期限 300 秒；`daemon --proposal-ttl` 只接受 1–300 秒。兩個終端使用相同的情報庫，沒有外部 TCP 控制埠。核准後，案件 ID 就是提案 ID。系統檔與機碼沒有寫入執行器；ETW 降級不代表仍有機碼覆蓋。
+
+本次實測、平台覆蓋與尚未驗證的項目，見 [M2 Task 2.4 驗收紀錄](docs/M2_TASK_2_4_ACCEPTANCE.md)。
 
 ## 隔離邊界
 只觀察啟動後指定目錄的直屬檔案，不遞迴、不回掃歷史資料。125 ms 無新事件後掃描，不代表寫入者已關閉檔案。按 IOC 或 YARA 命中行動。隔離前後核對掃描的 SHA-256；保留案件記錄及同卷移動的原檔。復原會驗雜湊，若原位置已被佔用則保留隔離檔、不覆寫。要求檔案系統支援硬連結。拒絕已知硬連結、符號連結及 Windows reparse point。移動不能撤銷已開啟的控制代碼或停止已執行的程式。
@@ -38,6 +47,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 python tests/postwrite_e2e.py $agent
+python tests/m2_approval_e2e.py $agent
 ```
 M1 狀態見 [驗收報告](docs/M1_ACCEPTANCE_REPORT.md)。程式碼採 MIT OR Apache-2.0，不授予第三方情報的再分發權。
 
@@ -64,3 +74,11 @@ MalwareBazaar 查詢最近 100 筆 SHA-256；ThreatFox 查詢最近一天新增�
 ## M1 平台支援
 
 Windows x86_64、Linux x86_64 以 Tier 1（三平台矩陣中的原生 GitHub-hosted CI；本機或專用 VM 非必要）為目標；macOS arm64 以 Tier 2（原生雲端 CI）為目標。這是 Svalinn 自訂的分級，不是 Rust 官方背書，也不表示候選版已發布。哪些驗證已通過、哪些仍待補，見 [M1 平台證據表](M1_ACCEPTANCE.md)。
+
+## M2.6 個人 SIEM 儀表板
+
+Console 首頁可檢視本機近期警報、偵測依據及對應的待審提案。啟動方式與資料保留範圍見 [M2.6 儀表板](docs/M2_6_DASHBOARD.md)。
+
+## M2 platform support
+
+See [Windows, Linux and macOS: features, prerequisites, and native verification](docs/M2_9_PLATFORMS.md). Host network isolation is off by default on every platform.

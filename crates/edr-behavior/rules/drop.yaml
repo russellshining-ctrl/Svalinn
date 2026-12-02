@@ -1,0 +1,9 @@
+reason_code: RISKY_STAGED_FILE
+summary: A script or executable was written in a temporary or downloads directory.
+attack_id: T1204.002
+weight: 25
+event: file_written
+any_of:
+  - all_of:
+      - {field: path, op: contains, values: ["/tmp/","/temp/","/downloads/"]}
+      - {field: path, op: endswith, values: [".exe",".dll",".msi",".bat",".cmd",".ps1",".vbs",".js",".sh",".command",".appimage",".dmg",".pkg"]}

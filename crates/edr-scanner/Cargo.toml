@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tokio={version="1",features=["rt","process","io-util","time","macros","sync"]}
 semver = "1"
 edr-core = {path="../edr-core"}
 anyhow = "1"
@@ -17,6 +18,10 @@ uuid = {version="1",features=["v4"]}
 rusqlite = {version="0.43",features=["bundled"]}
 yara-x = {version="=1.25.0",default-features=false}
 tempfile = "3"
+
+[[test]]
+name="pool"
+harness=false
 
 [dev-dependencies]
 edr-updater = {path="../edr-updater"}

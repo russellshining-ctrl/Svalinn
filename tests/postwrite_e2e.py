@@ -1,5 +1,5 @@
 """Benign CLI acceptance. Usage: python tests/postwrite_e2e.py ABS_PATH_TO_SVALINN"""
-import json, subprocess, sys, tempfile, time, hashlib
+import os, json, subprocess, sys, tempfile, time, hashlib
 from pathlib import Path
 exe = Path(sys.argv[1]).resolve(strict=True)
 fixture = Path(__file__).resolve().parents[1] / 'docs/TASK_1_4A_DEMO'
@@ -20,7 +20,7 @@ def wait(file, predicate, child):
         if child.poll() is not None:break
         time.sleep(.01)
     raise AssertionError(f'missing event: {file.read_text() if file.exists() else "no log"}')
-with tempfile.TemporaryDirectory(prefix='svalinn-check-') as tmp:
+with tempfile.TemporaryDirectory(prefix='svalinn-check-', dir=None if os.name=='nt' else '/tmp') as tmp:
     base=Path(tmp).resolve(); root=base/'watch';vault=base/'vault';store=base/'store'
     root.mkdir();vault.mkdir()
     run('update','--feed',fixture/'feed','--public-key',fixture/'fixture.pub')
@@ -42,7 +42,10 @@ with tempfile.TemporaryDirectory(prefix='svalinn-check-') as tmp:
                     times.append(time.monotonic_ns()-start);assert len(scan['alerts'])==2
                     if mode=='audit':assert p.read_bytes()==marker
                     else:
-                        row=wait(log,lambda r:r['event']=='quarantined' and r['path'].endswith(p.name),child)
+                        row=wait(log,lambda r:r['event']=='proposal_pending' and r['path'].endswith(p.name),child)
+                        assert p.read_bytes()==marker and not (vault/row['id']).exists()
+                        assert row['id'] in [x['proposal_id'] for x in run('proposals')[0]['items']]
+                        assert run('approve',row['id'])[0]['code']=='PROPOSAL_APPROVED'
                         assert not p.exists(); item=row['id']
                 assert child.wait(timeout=12)==0
             finally:

@@ -13,6 +13,32 @@ use std::{
         mpsc::{Receiver, sync_channel},
     },
 };
+/// An optional user-supplied Aya collector. No bundled BPF program, kernel
+/// attachment, or extra privileges are needed for the default procfs/inotify path.
+#[cfg(target_os = "linux")]
+pub trait AyaSource: Send {
+    fn start(
+        &mut self,
+        sink: std::sync::mpsc::SyncSender<edr_behavior::BehaviorEvent>,
+    ) -> Result<()>;
+}
+#[cfg(target_os = "linux")]
+pub struct AyaAttachment {
+    pub events: Receiver<edr_behavior::BehaviorEvent>,
+    _source: Box<dyn AyaSource>,
+}
+#[cfg(target_os = "linux")]
+pub fn attach_aya(source: Option<Box<dyn AyaSource>>) -> Result<Option<AyaAttachment>> {
+    let Some(mut source) = source else {
+        return Ok(None);
+    };
+    let (sink, events) = sync_channel(256);
+    source.start(sink)?;
+    Ok(Some(AyaAttachment {
+        events,
+        _source: source,
+    }))
+}
 pub struct Changes {
     _watch: notify::RecommendedWatcher,
     pub receiver: Receiver<notify::Result<notify::Event>>,

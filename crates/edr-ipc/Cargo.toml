@@ -1,0 +1,25 @@
+[package]
+name = "edr-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+edr-behavior={path="../edr-behavior"}
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+uuid = { version = "1", features = ["serde"] }
+tokio = { version = "1", features = ["io-util", "net", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+interprocess = { version = "2.4.11", features = ["tokio"] }
+widestring = "1"
+
+[dev-dependencies]
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["rt","macros"] }

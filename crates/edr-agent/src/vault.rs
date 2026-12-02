@@ -36,7 +36,7 @@ pub fn disjoint(a: &Path, b: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn digest(p: &Path) -> Result<String> {
+pub(super) fn digest(p: &Path) -> Result<String> {
     ensure!(plain(p)?.is_file(), "not regular");
     let mut h = Sha256::new();
     let handle = fs::File::open(p)?;
@@ -82,7 +82,7 @@ fn valid_name(n: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str) -> Result<Uuid> {
+pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str, id: Uuid) -> Result<Uuid> {
     ensure!(
         dir(root)? == root && dir(vault)? == vault,
         "directory changed"
@@ -95,7 +95,6 @@ pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str) -> Result
         .context("non-UTF8 filename unsupported")?;
     valid_name(name)?;
     ensure!(digest(path)? == expected, "file changed after scan");
-    let id = Uuid::new_v4();
     let case = vault.join(id.to_string());
 
     #[cfg(unix)]
@@ -125,6 +124,25 @@ pub fn isolate(root: &Path, vault: &Path, path: &Path, expected: &str) -> Result
             .with_context(|| format!("payload moved but chmod failed: inspect case {id}"))?;
     }
     Ok(id)
+}
+/// Bounded, read-only case inventory. Never open a payload or reveal original paths.
+pub(super) fn case_ids(vault: &Path, limit: usize) -> Result<Vec<Uuid>> {
+    let mut ids = Vec::new();
+    for entry in fs::read_dir(dir(vault)?)? {
+        ensure!(ids.len() < 4096, "vault inventory exceeds safety budget");
+        let e = entry?;
+        let name = e.file_name();
+        let name = name.to_str().context("non-UTF8 vault entry")?;
+        let id = Uuid::parse_str(name)?;
+        ensure!(
+            !id.is_nil() && id.to_string() == name && plain(&e.path())?.is_dir(),
+            "unexpected vault entry"
+        );
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids.truncate(limit);
+    Ok(ids)
 }
 const RECORD_LIMIT: u64 = 64 * 1024; // exclusive, including any trailing whitespace
 
@@ -167,6 +185,58 @@ pub fn restore(root: &Path, vault: &Path, id: Uuid) -> Result<PathBuf> {
     fs::remove_file(blob).context("restored, but vault cleanup failed")?;
     Ok(dest)
 }
+/// Exercise the actual restore primitive only on scratch copies bound to signed evidence.
+pub(super) fn drill(
+    root: &Path,
+    vault: &Path,
+    id: Uuid,
+    target: &Path,
+    hash: &str,
+    scratch: &Path,
+) -> Result<()> {
+    ensure!(target.parent() == Some(root), "wrong signed directory");
+    let case = dir(&vault.join(id.to_string()))?;
+    let rp = case.join("record.json");
+    ensure!(plain(&rp)?.is_file(), "invalid record");
+    let r = read_record(fs::File::open(rp)?)?;
+    let name = r["name"].as_str().context("invalid name")?;
+    valid_name(name)?;
+    ensure!(
+        root.join(name) == target
+            && r["sha256"].as_str() == Some(hash)
+            && r["root"].as_str().map(Path::new) == Some(root),
+        "record differs from signed proposal"
+    );
+    let blob = case.join("payload.blob");
+    ensure!(
+        digest(&blob)? == hash,
+        "backup differs from signed proposal"
+    );
+    let tmp = tempfile::tempdir_in(dir(scratch)?)?;
+    let dest = tmp.path().join("restore");
+    let copy = tmp.path().join("vault");
+    fs::create_dir(&dest)?;
+    let dest = dir(&dest)?;
+    let c = copy.join(id.to_string());
+    fs::create_dir_all(&c)?;
+    let mut output = fs::File::create_new(c.join("payload.blob"))?;
+    let n = std::io::copy(
+        &mut fs::File::open(blob)?.take(64 * 1024 * 1024 + 1),
+        &mut output,
+    )?;
+    ensure!(n <= 64 * 1024 * 1024, "oversize");
+    drop(output);
+    fs::write(
+        c.join("record.json"),
+        serde_json::to_vec(&json!({"root":dest,"name":name,"sha256":hash}))?,
+    )?;
+    let restored = restore(&dest, &copy, id)?;
+    ensure!(
+        restored == dest.join(name) && digest(&restored)? == hash,
+        "restored bytes differ"
+    );
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,14 +266,14 @@ mod tests {
         fs::write(&p, b"one")?;
         let hash = digest(&p)?;
         fs::write(&p, b"changed")?;
-        assert!(isolate(&root, &vault, &p, &hash).is_err());
+        assert!(isolate(&root, &vault, &p, &hash, Uuid::new_v4()).is_err());
         assert!(p.exists());
         fs::write(&p, b"one")?;
         let alias = root.join("alias");
         fs::hard_link(&p, &alias)?;
-        assert!(isolate(&root, &vault, &p, &hash).is_err());
+        assert!(isolate(&root, &vault, &p, &hash, Uuid::new_v4()).is_err());
         fs::remove_file(alias)?;
-        let id = isolate(&root, &vault, &p, &hash)?;
+        let id = isolate(&root, &vault, &p, &hash, Uuid::new_v4())?;
         assert!(!p.exists());
         let blob = vault.join(id.to_string()).join("payload.blob");
         #[cfg(unix)]

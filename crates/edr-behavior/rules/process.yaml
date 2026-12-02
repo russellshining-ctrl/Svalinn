@@ -1,0 +1,9 @@
+reason_code: OFFICE_BROWSER_SHELL
+summary: Office or browser process spawned a command interpreter.
+attack_id: T1059
+weight: 65
+event: process_spawn
+any_of:
+  - all_of:
+      - {field: parent_name, op: equals, values: ["winword.exe","excel.exe","powerpnt.exe","microsoft word","microsoft excel","soffice.bin","chrome","chrome.exe","google chrome","firefox","firefox.exe","msedge.exe","safari"]}
+      - {field: child_name, op: equals, values: ["powershell.exe","powershell","pwsh.exe","pwsh","cmd.exe","sh","bash","dash","zsh"]}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/edr-core","crates/edr-agent","crates/edr-scanner","crates/edr-sensor-generic","crates/edr-updater","crates/edr-intel-builder"]
+members = ["crates/edr-core","crates/edr-agent","crates/edr-scanner","crates/edr-sensor-generic","crates/edr-updater","crates/edr-intel-builder","crates/edr-approval","crates/edr-ipc","crates/edr-behavior","crates/edr-telemetry","crates/svalinn-sim"]
 
 [workspace.package]
 version = "0.1.0"

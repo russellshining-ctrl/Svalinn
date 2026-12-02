@@ -1,0 +1,68 @@
+reason_code: AUTOSTART_CHANGE
+summary: An OS-specific autostart or scheduled-job location changed.
+attack_id: T1547.001
+weight: 70
+event: persistence_change
+any_of:
+  - all_of:
+      - {field: os, op: equals, values: [windows]}
+      - {field: target, op: startswith, values: ["hku/s-1-", "hklm/software/wow6432node/"]}
+      - {field: target, op: endswith, values: ["/microsoft/windows/currentversion/run", "/microsoft/windows/currentversion/runonce"]}
+  - all_of:
+      - {field: os, op: equals, values: [windows]}
+      - {field: target, op: equals, values: [
+          "hkcu/software/microsoft/windows/currentversion/run",
+          "hkcu/software/microsoft/windows/currentversion/runonce",
+          "hklm/software/microsoft/windows/currentversion/run",
+          "hklm/software/microsoft/windows/currentversion/runonce",
+          "hkey_current_user/software/microsoft/windows/currentversion/run",
+          "hkey_current_user/software/microsoft/windows/currentversion/runonce",
+          "hkey_local_machine/software/microsoft/windows/currentversion/run",
+          "hkey_local_machine/software/microsoft/windows/currentversion/runonce"
+        ]}
+  - all_of:
+      - {field: os, op: equals, values: [windows]}
+      - {field: target, op: startswith, values: [
+          "hkcu/software/microsoft/windows/currentversion/run/",
+          "hkcu/software/microsoft/windows/currentversion/runonce/",
+          "hklm/software/microsoft/windows/currentversion/run/",
+          "hklm/software/microsoft/windows/currentversion/runonce/",
+          "hkey_current_user/software/microsoft/windows/currentversion/run/",
+          "hkey_current_user/software/microsoft/windows/currentversion/runonce/",
+          "hkey_local_machine/software/microsoft/windows/currentversion/run/",
+          "hkey_local_machine/software/microsoft/windows/currentversion/runonce/"
+        ]}
+  - all_of:
+      - {field: os, op: equals, values: [linux]}
+      - {field: target, op: equals, values: [/etc/crontab]}
+    attack_id: T1053.003
+  - all_of:
+      - {field: os, op: equals, values: [linux]}
+      - {field: target, op: startswith, values: [
+          "/etc/cron.d/",
+          "/etc/cron.hourly/",
+          "/etc/cron.daily/",
+          "/etc/cron.weekly/",
+          "/etc/cron.monthly/",
+          "/var/spool/cron/"
+        ]}
+    attack_id: T1053.003
+  - all_of:
+      - {field: os, op: equals, values: [linux]}
+      - {field: target, op: contains, values: [/.config/systemd/user/]}
+    attack_id: T1543.002
+  - all_of:
+      - {field: os, op: equals, values: [linux]}
+      - {field: target, op: startswith, values: [/etc/systemd/user/, /usr/lib/systemd/user/]}
+    attack_id: T1543.002
+  - all_of:
+      - {field: os, op: equals, values: [macos]}
+      - {field: target, op: contains, values: [/library/launchagents/]}
+      - {field: target, op: endswith, values: [.plist]}
+    attack_id: T1543.001
+
+  - all_of:
+      - {field: os, op: equals, values: [macos]}
+      - {field: target, op: startswith, values: ["/library/launchdaemons/"]}
+      - {field: target, op: endswith, values: [.plist]}
+    attack_id: T1543.004

@@ -14,6 +14,9 @@ pub(crate) fn run() -> Result<Vec<Alert>> {
     ensure!(args.len() == 3, "CONFIG: expected store, file, timeout");
     let file = Path::new(&args[1]);
     let seconds: u64 = args[2].to_str().context("CONFIG")?.parse()?;
+    scan(Path::new(&args[0]), file, seconds)
+}
+pub(super) fn scan(store: &Path, file: &Path, seconds: u64) -> Result<Vec<Alert>> {
     ensure!((1..=60).contains(&seconds), "CONFIG: timeout");
     ensure!(
         fs::symlink_metadata(file)?.is_file(),
@@ -31,7 +34,7 @@ pub(crate) fn run() -> Result<Vec<Alert>> {
         bytes.len() as u64 <= crate::MAX_FILE_BYTES,
         "LIMIT: file grew"
     );
-    let i = crate::intel::Intel::open(Path::new(&args[0]))?;
+    let i = crate::intel::Intel::open(store)?;
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let make = |category, severity, title: String, details_json| Alert {
         alert_id: uuid::Uuid::new_v4(),

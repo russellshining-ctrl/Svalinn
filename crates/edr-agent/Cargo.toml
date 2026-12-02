@@ -6,6 +6,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono="0.4"
+sysinfo={version="0.37", default-features=false, features=["disk"]}
+tempfile="3"
+walkdir="2"
+serde={version="1",features=["derive"]}
+edr-telemetry={path="../edr-telemetry"}
+edr-approval={path="../edr-approval"}
+edr-ipc={path="../edr-ipc"}
+edr-behavior={path="../edr-behavior"}
+tokio={version="1",features=["rt","macros","sync","time"]}
 edr-scanner = {path="../edr-scanner"}
 edr-updater = {path="../edr-updater"}
 edr-core = {path="../edr-core"}
@@ -23,7 +33,7 @@ name = "svalinn"
 path = "src/main.rs"
 
 
-[dev-dependencies]
-tempfile='3'
+
 [target.'cfg(windows)'.dependencies]
+ferrisetw = "1.2.0"
 winapi-util = "0.1"

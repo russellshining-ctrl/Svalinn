@@ -1,4 +1,5 @@
 """Kill only a disposable test watcher after its quarantine acknowledgement; restart in audit mode."""
+import os
 import hashlib
 import json
 import subprocess
@@ -36,7 +37,7 @@ def kill_test_child(child):
     return child.wait(timeout=10)
 
 
-with tempfile.TemporaryDirectory(prefix="svalinn-restart-") as tmp:
+with tempfile.TemporaryDirectory(prefix="svalinn-restart-", dir=None if os.name=="nt" else "/tmp") as tmp:
     base = Path(tmp).resolve()
     store, vault, root = (base / n for n in ("store", "vault", "watch"))
     root.mkdir()
@@ -60,7 +61,9 @@ with tempfile.TemporaryDirectory(prefix="svalinn-restart-") as tmp:
         try:
             wait(log, w, lambda r: r["event"] == "ready")
             p.write_bytes(marker)
-            event = wait(log, w, lambda r: r["event"] == "quarantined" and Path(r["path"]).name == p.name)
+            event = wait(log, w, lambda r: r["event"] == "proposal_pending" and Path(r["path"]).name == p.name)
+            assert p.read_bytes() == marker and not list(vault.iterdir())
+            run("approve", event["id"])
             assert event["sha256"] == expected
             assert w.poll() is None
             code = kill_test_child(w)

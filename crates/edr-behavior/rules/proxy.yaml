@@ -1,0 +1,9 @@
+reason_code: UNUSUAL_PROXY_EXECUTION
+summary: An Office document application launched a system execution proxy. Review the process lineage before taking action.
+attack_id: T1218
+weight: 60
+event: process_spawn
+any_of:
+  - all_of:
+      - {field: parent_name, op: equals, values: ["winword.exe","excel.exe","powerpnt.exe"]}
+      - {field: child_name, op: equals, values: ["regsvr32.exe","rundll32.exe","mshta.exe"]}
