@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Copy, Clone, Eq, PartialEq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Scenario {
+    NativeProcess,
     RansomwareBurst,
     FilelessLolbin,
     AiStagedScript,
@@ -22,7 +23,7 @@ impl Scenario {
             Self::AiStagedScript => &["T1059", "T1105"],
             Self::InfostealerExfil => &["T1555", "T1041"],
             Self::TamperAudit => &["T1562", "T1070"],
-            Self::AlertStorm => &[],
+            Self::NativeProcess | Self::AlertStorm => &[],
         }
     }
     pub fn burst(self) -> bool {
@@ -39,6 +40,7 @@ impl Scenario {
     pub fn fixtures(self) -> BTreeMap<String, Vec<u8>> {
         let mut m = BTreeMap::new();
         match self {
+            Self::NativeProcess => (),
             Self::RansomwareBurst => {
                 for i in 0..50 {
                     let ext = ["docx", "xlsx", "pdf"][i % 3];
@@ -66,11 +68,7 @@ impl Scenario {
                 }
             }
             Self::InfostealerExfil => {
-                m.insert(
-                    "dummy-profile-inventory.txt".into(),
-                    b"Invented labels only: dummy_browser_profile, dummy.env, dummy_id_rsa.\n"
-                        .to_vec(),
-                );
+                m.insert(INVENTORY_NAME.into(), INVENTORY.to_vec());
             }
             Self::TamperAudit => {
                 m.insert("audit-drill.txt".into(),b"Signed in-memory ledger: intact accepted, byte change and valid-prefix truncation rejected.\n".to_vec());
@@ -101,7 +99,52 @@ pub fn checked_peer(addr: std::net::SocketAddr) -> Result<std::net::SocketAddr> 
     );
     Ok(addr)
 }
-pub fn heartbeat(post: bool, peer: Option<std::net::SocketAddr>) -> Result<()> {
+pub const INVENTORY_NAME: &str = "dummy-profile-inventory.txt";
+pub const INVENTORY: &[u8] =
+    b"Invented labels only: dummy_browser_profile, dummy.env, dummy_id_rsa.\n";
+const STAGE_MARKER: &[u8] = b"SVALINN_STAGE_MARKER";
+
+impl Scenario {
+    pub fn supports_live(self) -> bool {
+        matches!(
+            self,
+            Self::RansomwareBurst
+                | Self::FilelessLolbin
+                | Self::AiStagedScript
+                | Self::InfostealerExfil
+        )
+    }
+
+    pub fn live_fixtures(self) -> BTreeMap<String, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        match self {
+            Self::RansomwareBurst => {
+                // Precomputed from public indices only. Never transform an input file.
+                for i in 0..50u8 {
+                    let mut preview = Vec::with_capacity(4096);
+                    for block in 0..128u8 {
+                        preview.extend(Sha256::digest([i, block]));
+                    }
+                    files.insert(format!("office-{i:02}.svalinn_locked"), preview);
+                }
+            }
+            Self::AiStagedScript => {
+                files.insert("stage-2-observed.txt".into(), STAGE_MARKER.to_vec());
+            }
+            _ => (),
+        }
+        files
+    }
+}
+
+pub enum Ping {
+    Get,
+    Post,
+    StageMarker,
+    InventoryDigest([u8; 32]),
+}
+
+pub fn heartbeat(ping: Ping, peer: Option<std::net::SocketAddr>) -> Result<()> {
     use std::{
         io::{Read, Write},
         net::{TcpListener, TcpStream},
@@ -120,12 +163,26 @@ pub fn heartbeat(post: bool, peer: Option<std::net::SocketAddr>) -> Result<()> {
     };
     let mut tx = TcpStream::connect_timeout(&checked_peer(addr)?, timeout)?;
     tx.set_write_timeout(Some(timeout))?;
-    let request: &[u8] = if post {
-        b"POST /sim HTTP/1.0\r\nContent-Length: 6\r\n\r\nCANARY"
-    } else {
-        b"GET /sim HTTP/1.0\r\n\r\n"
+    let request: Vec<u8> = match ping {
+        Ping::Get => b"GET /sim HTTP/1.0\r\n\r\n".to_vec(),
+        Ping::Post => b"POST /sim HTTP/1.0\r\nContent-Length: 6\r\n\r\nCANARY".to_vec(),
+        Ping::StageMarker => b"GET /sim/marker HTTP/1.0\r\n\r\n".to_vec(),
+        Ping::InventoryDigest(hash) => {
+            let mut bytes = b"POST /sim HTTP/1.0\r\nContent-Length: 32\r\n\r\n".to_vec();
+            bytes.extend(hash);
+            bytes
+        }
     };
-    tx.write_all(request)?;
+    let expected = if matches!(ping, Ping::StageMarker) {
+        [
+            b"HTTP/1.0 200 OK\r\nContent-Length: 20\r\n\r\n".as_slice(),
+            STAGE_MARKER,
+        ]
+        .concat()
+    } else {
+        b"HTTP/1.0 204 No Content\r\n\r\n".to_vec()
+    };
+    tx.write_all(&request)?;
     if let Some(l) = listener {
         let (mut rx, peer) = l.accept()?;
         ensure!(peer == tx.local_addr()?, "unexpected sinkhole peer");
@@ -134,15 +191,48 @@ pub fn heartbeat(post: bool, peer: Option<std::net::SocketAddr>) -> Result<()> {
         let mut buf = vec![0; request.len()];
         rx.read_exact(&mut buf)?;
         ensure!(buf == request, "unexpected fixture");
-        rx.write_all(b"HTTP/1.0 204 No Content\r\n\r\n")?;
+        rx.write_all(&expected)?;
     }
-    // Never follow redirects or read a payload; require the fixed acknowledgement.
+    // No general HTTP parser, redirects, or executable content.
     tx.set_read_timeout(Some(timeout))?;
-    let mut ack = [0; 27];
+    let mut ack = vec![0; expected.len()];
     tx.read_exact(&mut ack)?;
     ensure!(
-        &ack == b"HTTP/1.0 204 No Content\r\n\r\n",
-        "sinkhole did not acknowledge"
+        ack == expected,
+        "sinkhole did not acknowledge the fixed fixture"
+    );
+    Ok(())
+}
+
+/// A plain, constant print command. No input, command decoding, or stage bytes
+/// enter the interpreter. Requiring exact output also catches failed child runs.
+pub fn marker_child() -> Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    let mut cmd = {
+        let exe = std::path::PathBuf::from(winsafe::GetSystemDirectory()?)
+            .join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let mut cmd = Command::new(exe);
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "'SVALINN_PROCESS_MARKER'",
+        ]);
+        cmd
+    };
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env_clear()
+            .args(["-c", "printf '%s' SVALINN_PROCESS_MARKER"]);
+        cmd
+    };
+    let result = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    ensure!(
+        result.status.success() && result.stdout.trim_ascii_end() == b"SVALINN_PROCESS_MARKER",
+        "marker child failed"
     );
     Ok(())
 }

@@ -6,11 +6,25 @@ $deadline = [DateTimeOffset]::FromUnixTimeSeconds([long]$env:SVALINN_LEASE_UNTIL
 # The only interpolation in the privileged recovery action is a canonical GUID.
 # Do not execute a script from the data directory or accept a caller-provided path.
 $cleanup = '$ErrorActionPreference="Stop";$env:PSModulePath="$PSHOME\Modules";$n="Svalinn-Lease-GUID";$rules=@(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { $_.Name -in @("$n-Inbound","$n-Outbound") });foreach($r in $rules){Remove-NetFirewallRule -InputObject $r};if(@(Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object { $_.Name -in @("$n-Inbound","$n-Outbound") }).Count){throw "rules remain"};Get-ScheduledTask -TaskPath "\" | Where-Object TaskName -eq $n | Unregister-ScheduledTask -Confirm:$false'.Replace('GUID',$id)
-switch ($env:SVALINN_LEASE_MODE) {
- 'arm' {
-  if ((Get-Service MpsSvc).Status -ne 'Running' -or (Get-Service Schedule).Status -ne 'Running') {throw 'services unavailable'}
+function Test-IsolationAdministrator {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    return ($identity.IsSystem -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+  } finally { $identity.Dispose() }
+}
+function Assert-IsolationReady {
+  if (!(Test-IsolationAdministrator)) {throw 'administrator or SYSTEM token required'}
+  foreach ($service in 'MpsSvc','Schedule') {
+    if ((Get-Service -Name $service).Status -ne 'Running') {throw "service not running: $service"}
+  }
   $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
-  if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count) {throw 'effective policy unsupported'}
+  if ($profiles.Count -ne 3 -or @($profiles | Where-Object { [string]$_.Enabled -ne 'True' -or [string]$_.AllowLocalFirewallRules -notin @('True','NotConfigured') }).Count) {throw 'effective policy unsupported'}
+}
+switch ($env:SVALINN_LEASE_MODE) {
+ 'probe' { Assert-IsolationReady }
+ 'arm' {
+  Assert-IsolationReady
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanup))
   $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
   $triggers = @((New-ScheduledTaskTrigger -Once -At $deadline.LocalDateTime),(New-ScheduledTaskTrigger -AtStartup))

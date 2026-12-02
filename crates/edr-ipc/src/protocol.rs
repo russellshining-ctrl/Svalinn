@@ -15,6 +15,9 @@ pub enum Code {
     IpcTimeout,
     IpcUnauthorized,
     IpcUnavailable,
+    ExecutionFailed,
+    InternalError,
+    NetworkBusy,
     IpcUnsafeEndpoint,
     IpcInvalidResponse,
     ProposalExpired,
@@ -28,6 +31,9 @@ pub enum Code {
 impl Code {
     pub const fn message(self) -> &'static str {
         match self {
+            Self::ExecutionFailed => "The requested action failed.",
+            Self::InternalError => "The service could not complete the operation.",
+            Self::NetworkBusy => "A network policy operation is already running.",
             Self::ScanBusy => "A scan is already running.",
             Self::ScanNotRunning => "This scan is not running.",
             Self::IpcMalformedJson => "Malformed JSON.",
@@ -241,6 +247,11 @@ impl Incident {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Reply {
+    SensorHealth {
+        dropped: u64,
+        session: Uuid,
+        etw_active: Option<bool>,
+    },
     Telemetry {
         rows: Vec<TelemetryRow>,
         dropped: u64,
@@ -318,6 +329,7 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 pub enum Command {
+    GetSensorHealth {},
     QueryTelemetry {
         before: i64,
         limit: u16,
@@ -400,6 +412,7 @@ impl Command {
                 | Self::ListIncidents { .. }
                 | Self::GetAttackChain { .. }
                 | Self::SetIncidentFeedback { .. }
+                | Self::GetSensorHealth {}
                 | Self::GetRuleStats {}
                 | Self::GetHostIsolation {}
                 | Self::IsolateHostNetwork { .. }
@@ -422,7 +435,8 @@ impl Command {
             Self::IsolateHostNetwork { auto_rollback_secs } => {
                 (60..=3600).contains(auto_rollback_secs)
             }
-            Self::GetRuleStats {}
+            Self::GetSensorHealth {}
+            | Self::GetRuleStats {}
             | Self::GetHostIsolation {}
             | Self::RestoreHostNetwork {}
             | Self::GetRestoreDrill {}
@@ -458,6 +472,7 @@ impl Command {
                 })
         };
         match (self, r) {
+            (Self::GetSensorHealth {}, Reply::SensorHealth { session, .. }) => !session.is_nil(),
             (Self::QueryTelemetry { before, limit }, Reply::Telemetry { rows, .. }) => {
                 rows_ok(rows, *before, *limit)
             }
@@ -631,6 +646,7 @@ pub(crate) fn decode(bytes: &[u8]) -> std::result::Result<(u64, Command), (Optio
             | "ListIncidents"
             | "GetAttackChain"
             | "SetIncidentFeedback"
+            | "GetSensorHealth"
             | "GetRuleStats"
             | "GetHostIsolation"
             | "IsolateHostNetwork"

@@ -307,12 +307,18 @@ fn watch(
     let rules = RuleSet::builtin()?;
     #[cfg(windows)]
     let mut etw = if deep {
-        match etw::Sensor::start() {
+        match etw::Sensor::start(service.as_ref().and_then(|s| s.sensor_counter())) {
             Ok(sensor) => {
+                if let Some(s) = &service {
+                    s.set_etw_active(true);
+                }
                 log.emit(json!({"event":"sensor_started","source":"etw"}))?;
                 Some(sensor)
             }
             Err(e) => {
+                if let Some(s) = &service {
+                    s.source_gap(1);
+                }
                 log.emit(json!({"event":"sensor_degraded","source":"etw","code":"ETW_REGISTRATION_FAILED","error":e.to_string(),"fallback":"process_poll_and_file_notifications","registry_coverage":false}))?;
                 None
             }
@@ -341,6 +347,8 @@ fn watch(
     ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))?;
     let mut system = sensor::System::new();
     let mut processes = sensor::processes(&mut system);
+    #[cfg(windows)]
+    let mut exits = etw::Exits::default();
     let mut poll = Instant::now();
     let start = Instant::now();
     let mut pending = BTreeMap::new();
@@ -356,7 +364,7 @@ fn watch(
         }
         #[cfg(windows)]
         if let Some(s) = &mut etw {
-            s.drain(&rules, &processes, log, service.as_ref())?;
+            s.drain(&rules, log, service.as_ref())?;
         }
         #[cfg(target_os = "linux")]
         if let Some(source) = &aya {
@@ -380,12 +388,18 @@ fn watch(
                     }
                 }
             }
-            Ok(Err(e)) => log.emit(json!({"event":"sensor_error","error":e.to_string()}))?,
+            Ok(Err(e)) => {
+                overflow += 1;
+                log.emit(json!({"event":"sensor_error","error":e.to_string()}))?
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => anyhow::bail!("sensor disconnected"),
         }
         let dropped = overflow + changes.dropped.load(Ordering::Relaxed);
         if dropped != last {
+            if let Some(s) = &service {
+                s.source_gap(dropped.saturating_sub(last));
+            }
             log.emit(json!({"event":"coverage_gap","drops_or_rescans":dropped}))?;
             last = dropped;
         }
@@ -470,6 +484,10 @@ fn watch(
             }
         }
         if poll.elapsed() >= Duration::from_secs(2) {
+            #[cfg(windows)]
+            if let Some(s) = service.as_ref().filter(|s| s.forensic_enabled()) {
+                exits.drain(s);
+            }
             let now = sensor::processes(&mut system);
             for ((pid, start), (ppid, name)) in now
                 .iter()
@@ -479,7 +497,25 @@ fn watch(
                     .and_then(|v| now.range((v, 0)..=(v, u64::MAX)).next())
                     .map(|(_, (_, n))| n.clone())
                     .unwrap_or_default();
-                behavior(
+                #[cfg(windows)]
+                let actor = etw::poll_actor(*pid, *ppid, *start, name);
+                #[cfg(windows)]
+                if let Some(s) = service.as_ref().filter(|s| s.forensic_enabled()) {
+                    exits.track(*pid, actor.birth, name, s);
+                }
+                #[cfg(not(windows))]
+                let actor = Actor {
+                    birth: Some(*start),
+                    parent_birth: ppid
+                        .and_then(|p| {
+                            now.range((p, 0)..=(p, u64::MAX))
+                                .next()
+                                .map(|((_, b), _)| *b)
+                        })
+                        .filter(|b| *b <= *start),
+                    ..Actor::default()
+                };
+                behavior_pid(
                     &rules,
                     &BehaviorEvent::ProcessSpawn {
                         pid: *pid,
@@ -491,6 +527,7 @@ fn watch(
                     "process_poll",
                     log,
                     service.as_ref(),
+                    actor,
                 )?;
                 log.emit(json!({"event":"process_observed","pid":pid,"ppid":ppid,"start":start,"name":name}))?;
             }
@@ -513,7 +550,15 @@ fn behavior(
     log: &mut Log,
     service: Option<&service::Service>,
 ) -> Result<()> {
-    behavior_pid(rules, event, source, log, service, 0)
+    behavior_pid(rules, event, source, log, service, Actor::default())
+}
+#[derive(Default)]
+struct Actor {
+    pid: u32,
+    birth: Option<u64>,
+    parent_birth: Option<u64>,
+    image: String,
+    at: Option<i64>,
 }
 fn behavior_pid(
     rules: &RuleSet,
@@ -521,7 +566,7 @@ fn behavior_pid(
     source: &str,
     log: &mut Log,
     service: Option<&service::Service>,
-    actor: u32,
+    actor: Actor,
 ) -> Result<()> {
     use edr_behavior::chain::{Kind, Observation};
     let findings = rules.evaluate(event);
@@ -540,7 +585,9 @@ fn behavior_pid(
                 child_name.as_str(),
                 parent_name.as_str(),
             ),
-            BehaviorEvent::PersistenceChange { .. } => (Kind::Config, actor, 0, "", ""),
+            BehaviorEvent::PersistenceChange { .. } => {
+                (Kind::Config, actor.pid, 0, actor.image.as_str(), "")
+            }
             BehaviorEvent::FileWritten {
                 pid, process_name, ..
             }
@@ -557,7 +604,9 @@ fn behavior_pid(
             }
         };
         let mut o = Observation {
-            at: chrono::Utc::now().timestamp(),
+            at: actor.at.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+            instance: actor.birth,
+            parent_instance: actor.parent_birth,
             kind,
             pid,
             ppid,

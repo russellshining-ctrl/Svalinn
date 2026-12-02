@@ -67,6 +67,17 @@ fn outside_and_remote_refused_before_creation() {
                 .contains("LoopbackOnly")
         );
     }
+    let result = invoke(
+        &q,
+        &["run", "--scenario", "ransomware-burst", "--live-telemetry"],
+        false,
+    );
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("SandboxViolation")
+    );
     assert!(!p.exists());
     assert_eq!(invoke(&p, &["cleanup"], true)["removed_files"], 0);
     assert!(
@@ -83,6 +94,17 @@ fn foreign_file_blocks_run_and_cleanup_without_deletion() {
     let f = p.join("office-00.docx");
     fs::write(&f, b"not a canary").unwrap();
     invoke(&p, &["run", "--scenario", "ransomware-burst"], false);
+    let result = invoke(
+        &p,
+        &["run", "--scenario", "ransomware-burst", "--live-telemetry"],
+        false,
+    );
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("SandboxViolation")
+    );
     assert_eq!(fs::read(&f).unwrap(), b"not a canary");
     assert_eq!(fs::read_dir(&p).unwrap().count(), 2);
     fs::remove_file(&f).unwrap();
@@ -148,6 +170,17 @@ fn directory_link_escape_leaves_target_untouched() {
             .unwrap()
             .contains("SandboxViolation")
     );
+    let result = invoke(
+        &p,
+        &["run", "--scenario", "ransomware-burst", "--live-telemetry"],
+        false,
+    );
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("SandboxViolation")
+    );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     assert_eq!(fs::read(outside.join("untouched")).unwrap(), b"original");
     #[cfg(windows)]
@@ -156,4 +189,170 @@ fn directory_link_escape_leaves_target_untouched() {
     fs::remove_file(p).unwrap();
     fs::remove_file(outside.join("untouched")).unwrap();
     fs::remove_dir(outside).unwrap();
+}
+
+#[test]
+fn live_burst_creates_independent_noise_and_keeps_every_original() {
+    let p = root();
+    let result = invoke(
+        &p,
+        &["run", "--scenario", "ransomware-burst", "--live-telemetry"],
+        true,
+    );
+    assert_eq!(result["mode"], "live-benign-fixtures");
+    assert_eq!(result["files"], 102);
+    for i in 0..50 {
+        let bytes = fs::read(p.join(format!("office-{i:02}.svalinn_locked"))).unwrap();
+        let body = bytes.strip_prefix(b"SVALINN_DUMMY_CANARY_V1\n").unwrap();
+        assert_eq!(body.len(), 4096);
+        let mut bins = [0u32; 256];
+        for b in body {
+            bins[usize::from(*b)] += 1;
+        }
+        let entropy: f64 = bins
+            .into_iter()
+            .filter(|&n| n != 0)
+            .map(|n| {
+                let p = f64::from(n) / body.len() as f64;
+                -p * p.log2()
+            })
+            .sum();
+        assert!(entropy > 7.8, "fixture {i} entropy {entropy}");
+        let ext = ["docx", "xlsx", "pdf"][i % 3];
+        assert_eq!(
+            fs::read(p.join(format!("office-{i:02}.{ext}"))).unwrap(),
+            format!("SVALINN_DUMMY_CANARY_V1\nSynthetic document {i}\n").as_bytes()
+        );
+    }
+    invoke(&p, &["cleanup"], true);
+    assert!(!p.exists());
+}
+
+#[test]
+fn live_cli_marker_child_exits_successfully() {
+    let p = root();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_svalinn-sim"))
+        .args([
+            "run",
+            "--scenario",
+            "fileless-lolbin",
+            "--live-telemetry",
+            "--sandbox",
+        ])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["mode"], "live-benign-fixtures");
+    invoke(&p, &["cleanup"], true);
+    assert!(!p.exists());
+}
+
+#[test]
+fn live_network_rejected_before_lab_or_child() {
+    let p = root();
+    for addr in ["8.8.8.8:80", "127.0.0.2:80", "[::ffff:127.0.0.1]:80"] {
+        let args = [
+            "run",
+            "--scenario",
+            "fileless-lolbin",
+            "--live-telemetry",
+            "--mock-c2",
+            addr,
+        ];
+        assert!(
+            invoke(&p, &args, false)["error"]
+                .as_str()
+                .unwrap()
+                .contains("LoopbackOnly")
+        );
+        assert!(!p.exists());
+    }
+}
+
+#[test]
+fn live_stage_accepts_only_fixed_inert_marker_and_cleans_partial_run() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let p = root();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; b"GET /sim/marker HTTP/1.0\r\n\r\n".len()];
+        stream.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"GET /sim/marker HTTP/1.0\r\n\r\n");
+        stream
+            .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 20\r\n\r\nINVALID_FIXED_MARKER")
+            .unwrap();
+    });
+    let args = ["run", "--scenario", "ai-staged-script", "--live-telemetry"];
+    let mut bad_args = args.to_vec();
+    bad_args.extend(["--mock-c2", &addr]);
+    assert!(
+        invoke(&p, &bad_args, false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("fixed fixture")
+    );
+    server.join().unwrap();
+    assert!(!p.join("stage-2-observed.txt").exists());
+    assert!(!p.join("complete.txt").exists());
+    invoke(&p, &["cleanup"], true);
+    invoke(&p, &args, true);
+    assert_eq!(
+        fs::read(p.join("stage-2-observed.txt")).unwrap(),
+        b"SVALINN_DUMMY_CANARY_V1\nSVALINN_STAGE_MARKER"
+    );
+    invoke(&p, &["cleanup"], true);
+    assert!(!p.exists());
+}
+
+#[test]
+fn live_inventory_posts_only_the_known_public_digest() {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let p = root();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let header = b"POST /sim HTTP/1.0\r\nContent-Length: 32\r\n\r\n";
+        let mut bytes = vec![0; header.len() + 32];
+        stream.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes[..header.len()], header);
+        let expected: [u8; 32] = Sha256::digest(
+            b"Invented labels only: dummy_browser_profile, dummy.env, dummy_id_rsa.\n",
+        )
+        .into();
+        assert_eq!(&bytes[header.len()..], expected);
+        stream
+            .write_all(b"HTTP/1.0 204 No Content\r\n\r\n")
+            .unwrap();
+    });
+    invoke(
+        &p,
+        &[
+            "run",
+            "--scenario",
+            "infostealer-exfil",
+            "--live-telemetry",
+            "--mock-c2",
+            &addr,
+        ],
+        true,
+    );
+    server.join().unwrap();
+    invoke(&p, &["cleanup"], true);
+    assert!(!p.exists());
 }

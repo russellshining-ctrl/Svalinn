@@ -5,7 +5,7 @@ use edr_approval::{ActionProposal, ActionType, ApprovalStore, Error, ProposalSta
 use edr_ipc::{Code, Command, Endpoint, Listener, Reply};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Mutex,
 };
 use std::{
@@ -54,7 +54,9 @@ fn map(e: Error) -> Code {
         Error::AuditTamperDetected => Code::AuditTamperDetected,
         Error::NotFound => Code::ProposalNotFound,
         Error::InvalidState => Code::InvalidProposalState,
-        _ => Code::IpcUnavailable,
+        Error::InvalidProposal => Code::IpcInvalidParams,
+        Error::AlreadyExists => Code::InvalidProposalState,
+        Error::RecordTooLarge | Error::UnsafeStore | Error::Io => Code::InternalError,
     }
 }
 #[derive(Default)]
@@ -75,6 +77,23 @@ impl Recent {
             .collect()
     }
 }
+type Worker = Mutex<Option<thread::JoinHandle<()>>>;
+
+fn reap(slot: &mut Option<thread::JoinHandle<()>>) {
+    if slot.as_ref().is_some_and(thread::JoinHandle::is_finished)
+        && slot.take().unwrap().join().is_err()
+    {
+        eprintln!("maintenance worker panicked");
+    }
+}
+fn join_worker(worker: &Worker) {
+    let handle = worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(t) = handle
+        && t.join().is_err()
+    {
+        eprintln!("maintenance worker panicked during shutdown");
+    }
+}
 pub(super) struct Host {
     pub(super) forensics: Option<crate::forensics::Forensics>,
     ledger: PathBuf,
@@ -82,11 +101,13 @@ pub(super) struct Host {
     schedules: Option<Mutex<crate::schedules::Scheduler>>,
     telemetry_thread: Mutex<Option<thread::JoinHandle<()>>>,
     scan_thread: Mutex<Option<thread::JoinHandle<()>>>,
+    network_thread: Worker,
+    drill_thread: Worker,
     intel: PathBuf,
     excluded: Vec<PathBuf>,
     recent: Mutex<Recent>,
     store: ApprovalStore,
-    active: Mutex<BTreeSet<Uuid>>,
+    active: Mutex<BTreeMap<Uuid, chrono::DateTime<chrono::Utc>>>,
     ttl: u16,
     root: PathBuf,
     vault: Option<PathBuf>,
@@ -129,8 +150,9 @@ impl Host {
             .lock()
             .map_err(|_| anyhow::anyhow!("approval index unavailable"))?;
         anyhow::ensure!(active.len() < 4096, "LIMIT: pending proposals");
-        let id = self.store.create(a)?.proposal.proposal_id;
-        active.insert(id);
+        let p = self.store.create(a)?.proposal;
+        let id = p.proposal_id;
+        active.insert(id, p.expires_at);
         Ok(id)
     }
     pub(super) fn incident_proposal(
@@ -159,8 +181,8 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("index unavailable"))?;
         anyhow::ensure!(active.len() < 4096, "pending index full");
         match self.store.create(p) {
-            Ok(_) => {
-                active.insert(id);
+            Ok(s) => {
+                active.insert(id, s.proposal.expires_at);
             }
             Err(Error::AlreadyExists) => {
                 self.store.get(id)?;
@@ -251,6 +273,83 @@ impl Host {
         }
         Ok((n, failed))
     }
+    pub(super) fn dispatch_reconcile(self: &Arc<Self>, now: i64) -> edr_ipc::Result<()> {
+        let Some(f) = &self.forensics else {
+            return Ok(());
+        };
+        match f.net.try_lock() {
+            Ok(n) if !n.needs_reconcile(now) => return Ok(()),
+            Ok(_) => (),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            Err(_) => return Err(Code::IpcUnavailable),
+        }
+        let mut slot = match self.network_thread.try_lock() {
+            Ok(s) => s,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            Err(_) => return Err(Code::IpcUnavailable),
+        };
+        reap(&mut slot);
+        if slot.is_none() {
+            let h = Arc::clone(self);
+            *slot = Some(
+                thread::Builder::new()
+                    .name("network-lease-recovery".into())
+                    .spawn(move || {
+                        if let Some(f) = &h.forensics {
+                            // Recheck under the lock; the lease may have changed since dispatch.
+                            let result = f
+                                .net
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("network lock"))
+                                .and_then(|mut n| n.reconcile());
+                            if let Err(e) = result {
+                                eprintln!("network recovery: {e}");
+                            }
+                        }
+                    })
+                    .map_err(|_| Code::InternalError)?,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn start_drill(self: &Arc<Self>) -> edr_ipc::Result<Reply> {
+        let f = self.forensics.as_ref().ok_or(Code::IpcUnknownMethod)?;
+        let mut slot = self.drill_thread.lock().map_err(|_| Code::IpcUnavailable)?;
+        reap(&mut slot);
+        let mut d = f.drill.lock().map_err(|_| Code::IpcUnavailable)?;
+        if slot.is_none() {
+            let h = Arc::clone(self);
+            *slot = Some(
+                thread::Builder::new()
+                    .name("restore-integrity-drill".into())
+                    .spawn(move || {
+                        let result = h.drill_all();
+                        if let Some(f) = &h.forensics
+                            && let Ok(mut state) = f.drill.lock()
+                        {
+                            *state = match result {
+                                Ok((n, b)) => {
+                                    ((if b == 0 { "Complete" } else { "Failed" }).into(), n, b)
+                                }
+                                Err(e) => {
+                                    eprintln!("restore integrity drill: {e}");
+                                    ("Failed".into(), 0, 0)
+                                }
+                            }
+                        }
+                    })
+                    .map_err(|_| Code::InternalError)?,
+            );
+            *d = ("Running".into(), 0, 0);
+        }
+        Ok(Reply::RestoreDrill {
+            state: d.0.clone(),
+            checked: d.1,
+            failed: d.2,
+        })
+    }
+
     fn forensic_command(self: &Arc<Self>, c: &Command) -> edr_ipc::Result<Reply> {
         let f = self.forensics.as_ref().ok_or(Code::IpcUnknownMethod)?;
         match c {
@@ -297,13 +396,22 @@ impl Host {
                 .map_err(map)?;
                 let mut active = self.active.lock().map_err(|_| Code::IpcUnavailable)?;
                 if active.len() >= 4096 {
-                    return Err(Code::IpcUnavailable);
+                    return Err(Code::InternalError);
                 }
-                let id = self.store.create(p).map_err(map)?.proposal.proposal_id;
-                active.insert(id);
+                let p = self.store.create(p).map_err(map)?.proposal;
+                let id = p.proposal_id;
+                active.insert(id, p.expires_at);
                 Ok(Reply::HostProposal { proposal_id: id })
             }
             Command::ConfirmHostAction { proposal_id: id } => {
+                let mut worker = self
+                    .network_thread
+                    .lock()
+                    .map_err(|_| Code::IpcUnavailable)?;
+                reap(&mut worker);
+                if worker.is_some() {
+                    return Err(Code::NetworkBusy);
+                }
                 let s = self.store.get(*id).map_err(map)?;
                 let p = s.proposal;
                 let n = f.net.try_lock().map_err(|_| Code::IpcUnavailable)?;
@@ -322,34 +430,46 @@ impl Host {
                 {
                     return Err(Code::InvalidProposalState);
                 }
-                self.store
-                    .approve(*id, &n.binding(&p.target))
-                    .map_err(map)?;
+                // A spawn failure cannot strand an approval. The worker will
+                // only attempt a claim when the signed approval is durable.
+                let binding = n.binding(&p.target);
                 drop(n);
+                let (go, approved) = mpsc::channel::<()>();
                 let h = self.clone();
                 let id = *id;
-                thread::Builder::new()
-                    .name("approved-network-change".into())
-                    .spawn(move || {
-                        let result = (|| -> Result<()> {
-                            let f = h.forensics.as_ref().context("no forensics")?;
-                            let mut n =
-                                f.net.lock().map_err(|_| anyhow::anyhow!("network lock"))?;
-                            let claim = h.store.begin_execution(id, &n.binding(&p.target))?;
-                            let outcome = n.execute(&p.target, id);
-                            claim.finish(outcome.is_ok())?;
-                            outcome
-                        })();
-                        if let Err(e) = result {
-                            eprintln!("host action {id}: {e}")
-                        }
-                    })
-                    .map_err(|_| Code::IpcUnavailable)?;
+                *worker = Some(
+                    thread::Builder::new()
+                        .name("approved-network-change".into())
+                        .spawn(move || {
+                            if approved.recv().is_err() {
+                                return;
+                            }
+                            let result = (|| -> Result<()> {
+                                let f = h.forensics.as_ref().context("no forensics")?;
+                                let mut n =
+                                    f.net.lock().map_err(|_| anyhow::anyhow!("network lock"))?;
+                                let claim = h
+                                    .store
+                                    .begin_execution(id, &n.binding(&p.target))
+                                    .map_err(|e| h.decision_error(id, e))?;
+                                let outcome = n.execute(&p.target, id);
+                                claim.finish(outcome.is_ok())?;
+                                h.forget(id)?;
+                                outcome
+                            })();
+                            if let Err(e) = result {
+                                eprintln!("host action {id}: {e}")
+                            }
+                        })
+                        .map_err(|_| Code::InternalError)?,
+                );
+                self.store
+                    .approve(id, &binding)
+                    .map_err(|e| self.decision_error(id, e))?;
+                go.send(()).map_err(|_| Code::InternalError)?;
                 Ok(Reply::HostActionAccepted { proposal_id: id })
             }
-            Command::RunRestoreIntegrityDrill {} => {
-                crate::forensics::start_drill(self).map_err(|_| Code::IpcUnavailable)
-            }
+            Command::RunRestoreIntegrityDrill {} => self.start_drill(),
             Command::GetRestoreDrill {} => {
                 let d = f.drill.lock().map_err(|_| Code::IpcUnavailable)?;
                 Ok(Reply::RestoreDrill {
@@ -358,7 +478,7 @@ impl Host {
                     failed: d.2,
                 })
             }
-            _ => f.query(c).map_err(|_| Code::IpcUnavailable),
+            _ => f.query(c),
         }
     }
     fn schedules(&self) -> edr_ipc::Result<std::sync::MutexGuard<'_, crate::schedules::Scheduler>> {
@@ -464,10 +584,39 @@ impl Host {
         Ok(())
     }
 
+    fn expire_due(&self, now: chrono::DateTime<chrono::Utc>) -> edr_ipc::Result<()> {
+        // A producer may be persisting a new proposal while holding the index.
+        // Defer to the next tick rather than waiting behind that disk operation.
+        let due = match self.active.try_lock() {
+            Ok(index) => index.values().any(|expires| *expires <= now),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            Err(_) => return Err(Code::IpcUnavailable),
+        };
+        if due {
+            self.list(0)?;
+        }
+        Ok(())
+    }
+    fn forget(&self, id: Uuid) -> edr_ipc::Result<()> {
+        self.active
+            .lock()
+            .map_err(|_| Code::IpcUnavailable)?
+            .remove(&id);
+        Ok(())
+    }
+    fn decision_error(&self, id: Uuid, err: Error) -> Code {
+        // Both errors denote terminal transitions already recorded by the store.
+        if matches!(err, Error::Expired | Error::TargetDrift)
+            && let Err(code) = self.forget(id)
+        {
+            return code;
+        }
+        map(err)
+    }
     fn list(&self, limit: u16) -> edr_ipc::Result<Reply> {
         let mut items = vec![];
         let mut active = self.active.lock().map_err(|_| Code::IpcUnavailable)?;
-        for s in self.store.get_many(active.iter().copied()).map_err(map)? {
+        for s in self.store.get_many(active.keys().copied()).map_err(map)? {
             let id = s.proposal.proposal_id;
             if !matches!(s.status, ProposalStatus::Pending | ProposalStatus::Approved)
                 || s.execution_started
@@ -525,7 +674,7 @@ impl Host {
                     return Err(Code::IpcInvalidParams);
                 }
                 db.upsert(schedule.clone(), chrono::Utc::now().timestamp())
-                    .map_err(|_| Code::IpcUnavailable)?;
+                    .map_err(|_| Code::InternalError)?;
                 Ok(Reply::ScheduleSaved {
                     schedule_id: schedule.schedule_id,
                 })
@@ -539,7 +688,7 @@ impl Host {
                 {
                     return Err(Code::IpcInvalidParams);
                 }
-                db.delete(*schedule_id).map_err(|_| Code::IpcUnavailable)?;
+                db.delete(*schedule_id).map_err(|_| Code::InternalError)?;
                 Ok(Reply::ScheduleDeleted {
                     schedule_id: *schedule_id,
                 })
@@ -553,9 +702,9 @@ impl Host {
                     .list(*limit, *category),
             }),
             Command::ListQuarantine { limit } => {
-                let vault = self.vault.as_deref().ok_or(Code::IpcUnavailable)?;
-                let ids = vault::case_ids(vault, usize::from(*limit))
-                    .map_err(|_| Code::IpcUnavailable)?;
+                let vault = self.vault.as_deref().ok_or(Code::InvalidProposalState)?;
+                let ids =
+                    vault::case_ids(vault, usize::from(*limit)).map_err(|_| Code::InternalError)?;
                 Ok(Reply::Quarantine {
                     items: ids
                         .into_iter()
@@ -571,7 +720,10 @@ impl Host {
                 proposal_id: id,
                 reason,
             } => {
-                self.store.reject(*id, reason).map_err(map)?;
+                self.store
+                    .reject(*id, reason)
+                    .map_err(|e| self.decision_error(*id, e))?;
+                self.forget(*id)?;
                 Ok(Reply::ProposalRejected { proposal_id: *id })
             }
             Command::ApproveProposal { proposal_id: id } => {
@@ -601,12 +753,16 @@ impl Host {
                             String::new()
                         },
                     )
-                    .map_err(map)?;
-                let claim = self.store.begin_execution(*id, &fresh()).map_err(map)?;
+                    .map_err(|e| self.decision_error(*id, e))?;
+                let claim = self
+                    .store
+                    .begin_execution(*id, &fresh())
+                    .map_err(|e| self.decision_error(*id, e))?;
                 let outcome =
                     vault::isolate(&self.root, v, target, &s.proposal.expected_state_hash, *id);
                 claim.finish(outcome.is_ok()).map_err(map)?;
-                outcome.map_err(|_| Code::IpcUnavailable)?;
+                self.forget(*id)?;
+                outcome.map_err(|_| Code::ExecutionFailed)?;
                 Ok(Reply::ProposalApproved { proposal_id: *id })
             }
             _ if c.is_forensics() => self.forensic_command(c),
@@ -652,7 +808,7 @@ impl Service {
         } else {
             ApprovalStore::open(&ledger)?
         };
-        let mut active = BTreeSet::new();
+        let mut ids = Vec::new();
         for entry in fs::read_dir(&ledger)? {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "jsonl")
@@ -661,14 +817,15 @@ impl Service {
                     .and_then(|s| s.to_str())
                     .and_then(|s| Uuid::parse_str(s).ok())
             {
-                active.insert(id);
+                ids.push(id);
             }
         }
-        for s in journal.get_many(active.clone())? {
-            if !matches!(s.status, ProposalStatus::Pending | ProposalStatus::Approved)
-                || s.execution_started
+        let mut active = BTreeMap::new();
+        for s in journal.get_many(ids)? {
+            if matches!(s.status, ProposalStatus::Pending | ProposalStatus::Approved)
+                && !s.execution_started
             {
-                active.remove(&s.proposal.proposal_id);
+                active.insert(s.proposal.proposal_id, s.proposal.expires_at);
             }
         }
         let mut excluded = vec![store.clone()];
@@ -690,6 +847,8 @@ impl Service {
             manager: Default::default(),
             telemetry_thread: Default::default(),
             scan_thread: Default::default(),
+            network_thread: Default::default(),
+            drill_thread: Default::default(),
             schedules: if daemon {
                 Some(Mutex::new(crate::schedules::Scheduler::open(&store)?))
             } else {
@@ -718,7 +877,7 @@ impl Service {
                     }
                 };
                 // Only the daemon which acquired the endpoint may persist recovery.
-                if daemon && let Err(e)=h.schedules().and_then(|mut s|s.recover().map_err(|_|Code::IpcUnavailable)){
+                if daemon && let Err(e)=h.schedules().and_then(|mut s|s.recover().map_err(|_|Code::InternalError)){
                     let _=ready.send(Err(e));return;
                 }
                 if let Some(rx)=events { let weak=Arc::downgrade(&h); if let Ok(mut handle)=h.telemetry_thread.lock(){*handle=Some(thread::spawn(move||crate::forensics::consume(weak,rx)));} }
@@ -740,7 +899,7 @@ impl Service {
                             },
                             _ = tick.tick() => {
                                 if let Err(e)=h.tick(){eprintln!("Scan scheduler: {e}")}
-                                if h.active.lock().is_ok_and(|ids| !ids.is_empty()) && let Err(e)=h.list(0) { eprintln!("Approval expiry: {e}"); }
+                                if let Err(e)=h.expire_due(chrono::Utc::now()) { eprintln!("Approval expiry: {e}"); }
                             }
                         }
                     }
@@ -757,6 +916,22 @@ impl Service {
     pub fn observe(&self, e: edr_behavior::chain::Observation) {
         if let Some(f) = &self.host.forensics {
             f.submit(e)
+        }
+    }
+    pub fn source_gap(&self, n: u64) {
+        if let Some(f) = &self.host.forensics {
+            f.drops.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[cfg(windows)]
+    pub fn sensor_counter(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        self.host.forensics.as_ref().map(|f| f.drops.clone())
+    }
+    #[cfg(windows)]
+    pub fn set_etw_active(&self, value: bool) {
+        if let Some(f) = &self.host.forensics {
+            f.etw_active
+                .store(value, std::sync::atomic::Ordering::Relaxed);
         }
     }
     pub fn forensic_enabled(&self) -> bool {
@@ -790,6 +965,9 @@ impl Drop for Service {
         {
             let _ = t.join();
         }
+        // IPC and telemetry have both stopped: no new workers can be dispatched.
+        join_worker(&self.host.network_thread);
+        join_worker(&self.host.drill_thread);
         if let Ok(Some(e)) = self.host.manager.current() {
             let _ = self.host.manager.cancel(e.scan_id);
         }

@@ -75,10 +75,13 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
         client(&store, Command::GetHostIsolation {})?["lease_until"],
         0
     );
+    assert!(!svc.host.active.lock().unwrap().contains_key(&isolation_id));
     let now = chrono::Utc::now().timestamp();
     let origin = Observation {
         at: now - 30,
         pid: 1001,
+        instance: Some(1),
+        parent_instance: None,
         ppid: 0,
         kind: Kind::Process,
         image: "winword.exe".into(),
@@ -92,7 +95,7 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
     svc.observe(origin.clone());
     let rules = edr_behavior::RuleSet::builtin()?;
     let mut log = crate::Log(None);
-    crate::behavior(
+    crate::behavior_pid(
         &rules,
         &edr_behavior::BehaviorEvent::ProcessSpawn {
             pid: 1002,
@@ -104,10 +107,17 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
         "fixture",
         &mut log,
         Some(&svc),
+        crate::Actor {
+            birth: Some(2),
+            parent_birth: Some(1),
+            ..Default::default()
+        },
     )?;
     let at = chrono::Utc::now().timestamp();
     let mut e = Observation {
         at,
+        instance: Some(2),
+        parent_instance: Some(1),
         pid: 1002,
         ppid: 1001,
         kind: Kind::Script,
@@ -171,6 +181,10 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
     assert_eq!(pending["items"][0]["proposal_id"], id.to_string());
     let s = svc.host.store.get(id)?;
     assert_eq!(s.status, ProposalStatus::Pending);
+    assert_eq!(
+        svc.host.active.lock().unwrap().get(&id),
+        Some(&s.proposal.expires_at)
+    );
     assert_eq!(s.proposal.action_type, ActionType::ReviewIncident);
     svc.host.store.verify_ledger()?;
     assert!(client(&store, Command::ConfirmHostAction { proposal_id: id }).is_err());
@@ -196,6 +210,24 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
         )?["dropped"],
         0
     );
+    let health = client(&store, Command::GetSensorHealth {})?;
+    assert!(Uuid::parse_str(health["session"].as_str().unwrap()).is_ok());
+    let before = health["dropped"].as_u64().unwrap();
+    svc.source_gap(2);
+    assert_eq!(
+        client(&store, Command::GetSensorHealth {})?["dropped"],
+        before + 2
+    );
+    assert_eq!(
+        client(
+            &store,
+            Command::QueryTelemetry {
+                before: i64::MAX,
+                limit: 1
+            }
+        )?["dropped"],
+        before + 2
+    );
     assert_eq!(
         client(&store, Command::ListQuarantine { limit: 100 })?["items"],
         serde_json::json!([])
@@ -205,6 +237,7 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
     fs::write(&path, b"benign fixture")?;
     let q = svc.propose(&path, &vault::digest(&path)?)?;
     client(&store, Command::ApproveProposal { proposal_id: q })?;
+    assert!(!svc.host.active.lock().unwrap().contains_key(&q));
     let wait_drill = || -> Result<serde_json::Value> {
         client(&store, Command::RunRestoreIntegrityDrill {})?;
         let t = Instant::now();
@@ -234,5 +267,203 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
     assert_eq!(bad["failed"], 1);
     assert_eq!(fs::read(backup)?, b);
     assert!(!path.exists());
+    Ok(())
+}
+
+fn fixture(ttl: u16, daemon: bool) -> Result<(tempfile::TempDir, Service)> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    for name in ["store", "root", "vault"] {
+        fs::create_dir(base.join(name))?;
+    }
+    let svc = Service::start(
+        &base.join("store"),
+        &base.join("root"),
+        Some(&base.join("vault")),
+        ttl,
+        daemon,
+    )?;
+    Ok((temp, svc))
+}
+
+#[test]
+fn cached_expiry_skips_ledger_until_due_then_persists_expired() -> Result<()> {
+    let (_tmp, mut svc) = fixture(2, false)?;
+    // Drive the production tick handler explicitly; there must be no competing timer.
+    svc.stop.take().unwrap().send(()).unwrap();
+    svc.thread.take().unwrap().join().unwrap();
+    let h = &svc.host;
+    let id = svc.propose(&h.root.join("fixture"), &"a".repeat(64))?;
+    let expires = h.active.lock().unwrap()[&id];
+    let ledger = h.ledger.join(format!("{id}.jsonl"));
+    let saved = ledger.with_extension("held");
+    fs::rename(&ledger, &saved)?;
+    // A direct list detects the absent signed stream. A non-due tick must not read it.
+    h.expire_due(expires - chrono::TimeDelta::nanoseconds(1))?;
+    assert_eq!(h.list(0), Err(Code::AuditTamperDetected));
+    fs::rename(saved, &ledger)?;
+    let before = fs::read(&ledger)?;
+    if let Ok(wait) = (expires - chrono::Utc::now()).to_std() {
+        thread::sleep(wait);
+    }
+    h.expire_due(expires)?;
+    // Verify physical append before get(): get() itself is able to expire a record.
+    let after = fs::read(&ledger)?;
+    assert!(after.starts_with(&before) && after.len() > before.len());
+    assert!(!h.active.lock().unwrap().contains_key(&id));
+    assert_eq!(h.store.get(id)?.status, ProposalStatus::Expired);
+    h.store.verify_ledger()?;
+    Ok(())
+}
+
+#[test]
+fn shutdown_joins_network_then_drill_before_returning() -> Result<()> {
+    let (_tmp, svc) = fixture(300, false)?;
+    let h = svc.host.clone();
+    let gated = |slot: &Worker| {
+        let (release, wait) = mpsc::channel::<()>();
+        *slot.lock().unwrap() = Some(thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        release
+    };
+    let net = gated(&h.network_thread);
+    let drill = gated(&h.drill_thread);
+    let (done, stopped) = mpsc::channel();
+    let shutdown = thread::spawn(move || {
+        drop(svc);
+        done.send(()).unwrap();
+    });
+    let wait_for_join = |slot: &Worker| -> Result<()> {
+        let start = Instant::now();
+        while slot.lock().unwrap().is_some() {
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "worker never taken for join"
+            );
+            thread::yield_now();
+        }
+        Ok(())
+    };
+    wait_for_join(&h.network_thread)?;
+    assert!(h.drill_thread.lock().unwrap().is_some());
+    assert!(matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    net.send(())?;
+    wait_for_join(&h.drill_thread)?;
+    // If the final join is missing, shutdown returns while drill is still blocked.
+    assert!(matches!(
+        stopped.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    drill.send(())?;
+    stopped.recv_timeout(Duration::from_secs(10))?;
+    shutdown.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn ipc_distinguishes_failed_execution_and_invalid_queries_from_disconnect() -> Result<()> {
+    let (_tmp, svc) = fixture(300, true)?;
+    let h = &svc.host;
+    let call = |c| {
+        runtime()
+            .unwrap()
+            .block_on(edr_ipc::call(&endpoint(&h.intel).unwrap(), 1, &c))
+    };
+    let path = h.root.join("canary.txt");
+    fs::write(&path, b"keep this fixture")?;
+    let id = svc.propose(&path, &vault::digest(&path)?)?;
+    // Existing case directory makes isolate fail before it can move the target.
+    fs::create_dir(h.vault.as_ref().unwrap().join(id.to_string()))?;
+    assert_eq!(
+        call(Command::ApproveProposal { proposal_id: id }),
+        Err(Code::ExecutionFailed)
+    );
+    assert_eq!(h.store.get(id)?.status, ProposalStatus::Failed);
+    assert!(!h.active.lock().unwrap().contains_key(&id));
+    assert_eq!(fs::read(path)?, b"keep this fixture");
+    for c in [
+        Command::QueryTelemetry {
+            before: 0,
+            limit: 1,
+        },
+        Command::GetAttackChain {
+            incident_id: id,
+            before: i64::MAX,
+            limit: 1,
+        },
+        Command::SetIncidentFeedback {
+            incident_id: id,
+            false_positive: true,
+        },
+    ] {
+        assert_eq!(call(c), Err(Code::IpcInvalidParams));
+    }
+    // A storage/inventory error is distinct from an invalid query and a disconnect.
+    fs::rename(
+        h.vault.as_ref().unwrap(),
+        h.intel.join("offline-fixture-vault"),
+    )?;
+    assert_eq!(
+        call(Command::ListQuarantine { limit: 1 }),
+        Err(Code::InternalError)
+    );
+    assert!(matches!(
+        call(Command::GetSensorHealth {}),
+        Ok(Reply::SensorHealth { .. })
+    ));
+    h.store.verify_ledger()?;
+    Ok(())
+}
+
+#[test]
+fn network_slot_rejects_overlap_without_approving_then_reaps_finished_worker() -> Result<()> {
+    let (_tmp, svc) = fixture(300, true)?;
+    let h = &svc.host;
+    let net = &h.forensics.as_ref().unwrap().net;
+    net.lock().unwrap().enable_fixture();
+    let Reply::HostProposal { proposal_id } = h.handle(&Command::IsolateHostNetwork {
+        auto_rollback_secs: 300,
+    })?
+    else {
+        panic!("missing proposal");
+    };
+    let (release, wait) = mpsc::channel::<()>();
+    *h.network_thread.lock().unwrap() = Some(thread::spawn(move || {
+        let _ = wait.recv();
+    }));
+    let confirm = Command::ConfirmHostAction { proposal_id };
+    assert_eq!(h.handle(&confirm), Err(Code::NetworkBusy));
+    assert_eq!(h.store.get(proposal_id)?.status, ProposalStatus::Pending);
+    assert!(!net.lock().unwrap().needs_reconcile(i64::MAX));
+    release.send(())?;
+    let start = Instant::now();
+    while !h
+        .network_thread
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .is_finished()
+    {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "fixture worker did not finish"
+        );
+        thread::yield_now();
+    }
+    h.handle(&confirm)?;
+    join_worker(&h.network_thread);
+    // Unit-test native adapter always fails: approval/claim must still be durable,
+    // but no real firewall rule or scheduled task can be created.
+    assert_eq!(h.store.get(proposal_id)?.status, ProposalStatus::Failed);
+    let until = net.lock().unwrap().until();
+    assert!(until > 0);
+    assert!(!net.lock().unwrap().needs_reconcile(until - 1));
+    assert!(net.lock().unwrap().needs_reconcile(until));
+    h.dispatch_reconcile(until - 1)?;
+    assert!(h.network_thread.lock().unwrap().is_none());
+    h.dispatch_reconcile(until)?;
+    assert!(h.network_thread.lock().unwrap().is_some());
     Ok(())
 }

@@ -187,7 +187,31 @@ if set(REVIEW) != set(DATA):
 for lang, messages in REVIEW.items():
     CAT[lang].update(zip(RISK_KEYS, messages, strict=True))
 KEYS += RISK_KEYS
+SERVICE_KEYS = ('action_failed', 'internal_error', 'invalid_params', 'network_busy')
+SERVICE_ERRORS = {
+    'en': ('The requested action failed.', 'The service could not complete the operation.', 'Invalid request parameters or missing target.', 'Another network change is in progress.'),
+    'zh-Hant': ('要求的操作執行失敗。', '服務無法完成這項操作。', '要求的參數無效，或找不到指定的目標。', '另一項網路變更正在進行中。'),
+    'zh-Hans': ('请求的操作执行失败。', '服务无法完成此操作。', '请求参数无效，或找不到指定的目标。', '另一项网络更改正在进行中。'),
+    'ja': ('要求された操作に失敗しました。', 'サービスが操作を完了できませんでした。', 'パラメーターが無効か、対象が見つかりません。', '別のネットワーク変更が進行中です。'),
+    'ko': ('요청한 작업이 실패했습니다.', '서비스가 작업을 완료하지 못했습니다.', '매개변수가 잘못되었거나 대상을 찾을 수 없습니다.', '다른 네트워크 변경이 진행 중입니다.'),
+    'de': ('Die angeforderte Aktion ist fehlgeschlagen.', 'Der Dienst konnte den Vorgang nicht abschließen.', 'Ungültige Parameter oder Ziel nicht gefunden.', 'Eine andere Netzwerkänderung läuft.'),
+    'fr': ('L’action demandée a échoué.', 'Le service n’a pas pu terminer l’opération.', 'Paramètres invalides ou cible introuvable.', 'Une autre modification du réseau est en cours.'),
+    'es': ('La acción solicitada falló.', 'El servicio no pudo completar la operación.', 'Parámetros no válidos o destino no encontrado.', 'Hay otro cambio de red en curso.'),
+    'it': ('L’azione richiesta non è riuscita.', 'Il servizio non ha completato l’operazione.', 'Parametri non validi o destinazione non trovata.', 'È in corso un’altra modifica di rete.'),
+    'pt-BR': ('A ação solicitada falhou.', 'O serviço não conseguiu concluir a operação.', 'Parâmetros inválidos ou destino não encontrado.', 'Outra alteração de rede está em andamento.'),
+    'nl': ('De gevraagde actie is mislukt.', 'De dienst kon de bewerking niet voltooien.', 'Ongeldige parameters of doel niet gevonden.', 'Er wordt al een netwerkwijziging uitgevoerd.'),
+    'pl': ('Żądana akcja nie powiodła się.', 'Usługa nie mogła ukończyć operacji.', 'Nieprawidłowe parametry lub brak celu.', 'Trwa już inna zmiana ustawień sieci.'),
+    'sv': ('Den begärda åtgärden misslyckades.', 'Tjänsten kunde inte slutföra åtgärden.', 'Ogiltiga parametrar eller så saknas målet.', 'En annan nätverksändring pågår.'),
+    'tr': ('İstenen işlem başarısız oldu.', 'Hizmet işlemi tamamlayamadı.', 'Parametreler geçersiz veya hedef bulunamadı.', 'Başka bir ağ değişikliği sürüyor.'),
+    'uk': ('Не вдалося виконати запитану дію.', 'Служба не змогла завершити операцію.', 'Некоректні параметри або ціль не знайдено.', 'Уже триває інша зміна налаштувань мережі.'),
+    'id': ('Tindakan yang diminta gagal.', 'Layanan tidak dapat menyelesaikan operasi.', 'Parameter tidak valid atau target tidak ditemukan.', 'Perubahan jaringan lain sedang berlangsung.'),
+}
+for lang, catalog in CAT.items():
+    catalog.update(zip(SERVICE_KEYS, SERVICE_ERRORS[lang], strict=True))
+KEYS += list(SERVICE_KEYS)
 ERROR = {
+    "EXECUTION_FAILED": "action_failed", "INTERNAL_ERROR": "internal_error",
+    "IPC_INVALID_PARAMS": "invalid_params", "NETWORK_BUSY": "network_busy",
     "IPC_UNAVAILABLE": "offline", "CONSOLE_AGENT_UNAVAILABLE": "offline",
     "IPC_UNAUTHORIZED": "denied", "IPC_UNSAFE_ENDPOINT": "denied",
     "PROPOSAL_EXPIRED": "expired", "TARGET_DRIFT": "stale",

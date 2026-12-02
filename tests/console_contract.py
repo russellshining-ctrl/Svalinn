@@ -10,7 +10,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve(strict=True)))
 from bridge import Agent, Problem
-from strings import CAT, KEYS, choose
+from strings import CAT, KEYS, ERROR, choose
 from dashboard_strings import DASH
 from language_pref import initial_language, remember
 
@@ -94,6 +94,19 @@ class Contract(unittest.TestCase):
                 self.reply(dict(code=code, proposal_id=str(uuid4())), action)
         with self.assertRaisesRegex(Problem, "TARGET_DRIFT"):
             self.reply(dict(code="TARGET_DRIFT"), "approve", 1)
+
+    def test_service_errors_are_not_connection_errors(self):
+        for code in ("EXECUTION_FAILED", "INTERNAL_ERROR", "IPC_INVALID_PARAMS", "NETWORK_BUSY"):
+            for catalog in CAT.values():
+                self.assertNotEqual(catalog[ERROR[code]], catalog["offline"])
+            with self.assertRaisesRegex(Problem, code):
+                self.reply(dict(code=code), "approve", 1)
+            proc = subprocess.CompletedProcess([], 1, b"", json.dumps(dict(code=code)).encode())
+            with patch("bridge.subprocess.run", return_value=proc), self.assertRaisesRegex(Problem, code):
+                self.agent.forensics("GetRuleStats")
+        proc = subprocess.CompletedProcess([], 1, b"", b'{"code": "not-a-code"}')
+        with patch("bridge.subprocess.run", return_value=proc), self.assertRaisesRegex(Problem, "IPC_INVALID_RESPONSE"):
+            self.agent.forensics("GetRuleStats")
 
     def test_scope(self):
         with self.assertRaises(ValueError):

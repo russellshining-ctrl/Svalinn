@@ -7,6 +7,7 @@ pub const WINDOW: i64 = 900;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Process,
+    ProcessExit,
     Network,
     Config,
     Script,
@@ -19,6 +20,11 @@ pub struct Observation {
     pub kind: Kind,
     pub pid: u32,
     pub ppid: u32,
+    /// OS process birth token, scoped to this host and daemon session. None means unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_instance: Option<u64>,
     pub image: String,
     pub parent: String,
     pub source: String,
@@ -83,58 +89,87 @@ pub fn tactic(t: &str) -> &'static str {
 }
 #[derive(Default)]
 pub struct Correlator {
-    nodes: HashMap<u32, (i64, Uuid, String)>,
+    nodes: HashMap<(u32, u64), (i64, Uuid, String)>,
 }
 impl Correlator {
     pub fn observe(&mut self, e: &Observation) -> Uuid {
+        // A path notification or a bare PID is evidence, not a process identity.
+        let Some(key) = e
+            .instance
+            .filter(|v| *v != 0 && e.pid != 0)
+            .map(|v| (e.pid, v))
+        else {
+            return Uuid::new_v4();
+        };
         self.nodes
-            .retain(|_, (at, _, _)| e.at >= *at && e.at - *at <= WINDOW);
-        if self.nodes.len() >= 16384 {
-            self.nodes.clear()
-        }
-        let same = |pid| self.nodes.get(&pid).map(|(_, id, _)| *id);
-        let id = if e.kind == Kind::Process {
-            let parent = self.nodes.get(&e.ppid);
-            // A desktop shell/service manager spawning unrelated applications is not an incident.
-            let broker = |s: &str| {
-                matches!(
-                    s.to_ascii_lowercase().as_str(),
-                    "explorer.exe"
-                        | "services.exe"
-                        | "wininit.exe"
-                        | "launchd"
-                        | "systemd"
-                        | "init"
-                )
-            };
-            same(e.ppid)
-                .filter(|_| {
-                    e.pid != e.ppid
-                        && !broker(&e.parent)
-                        && !parent.is_some_and(|(_, _, p)| broker(p))
-                        && parent.is_none_or(|(_, _, p)| {
-                            p.is_empty() || e.parent.is_empty() || p.eq_ignore_ascii_case(&e.parent)
-                        })
-                })
-                .or_else(|| {
-                    self.nodes
-                        .get(&e.pid)
-                        .filter(|(at, _, image)| e.at == *at && *image == e.image)
-                        .map(|(_, id, _)| *id)
-                })
-        } else {
-            same(e.pid)
-        }
-        .unwrap_or_else(Uuid::new_v4);
-        if e.pid != 0 {
-            if e.kind != Kind::Process
-                && let Some(n) = self.nodes.get_mut(&e.pid)
-            {
-                n.0 = e.at;
-            } else {
-                self.nodes.insert(e.pid, (e.at, id, e.image.clone()));
+            .retain(|_, (at, _, _)| e.at.saturating_sub(*at) <= WINDOW);
+        if let Some((at, id, _)) = self.nodes.get_mut(&key) {
+            // A very late record must not extend or join a newer time window.
+            if at.saturating_sub(e.at) > WINDOW {
+                return Uuid::new_v4();
             }
+            *at = (*at).max(e.at);
+            return *id;
         }
+        let parent = e
+            .parent_instance
+            .and_then(|birth| self.nodes.get(&(e.ppid, birth)));
+        let id = parent
+            .filter(|(at, _, image)| {
+                e.kind == Kind::Process
+                    && e.pid != e.ppid
+                    && *at <= e.at
+                    && !image.is_empty()
+                    && image.eq_ignore_ascii_case(&e.parent)
+                    && !matches!(
+                        image.to_ascii_lowercase().as_str(),
+                        "explorer.exe"
+                            | "services.exe"
+                            | "wininit.exe"
+                            | "launchd"
+                            | "systemd"
+                            | "init"
+                    )
+            })
+            .map_or_else(Uuid::new_v4, |(_, id, _)| *id);
+        if self.nodes.len() >= 16384 {
+            self.nodes.clear();
+        }
+        self.nodes.insert(key, (e.at, id, e.image.clone()));
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pid_reuse_and_unknown_birth_never_inherit_old_chain() {
+        let mut c = Correlator::default();
+        let mut e = Observation {
+            at: 12,
+            kind: Kind::Process,
+            pid: 31,
+            ppid: 0,
+            instance: Some(1),
+            parent_instance: None,
+            image: "same.exe".into(),
+            parent: String::new(),
+            source: "test".into(),
+            context: String::new(),
+            rule: String::new(),
+            technique: String::new(),
+            weight: 0,
+        };
+        let first = c.observe(&e);
+        e.kind = Kind::Network;
+        assert_eq!(first, c.observe(&e));
+        e.instance = Some(2);
+        let second = c.observe(&e);
+        assert_ne!(first, second);
+        e.instance = None;
+        assert_ne!(second, c.observe(&e));
+        e.instance = Some(1); // delayed event with the actual old birth token
+        assert_eq!(first, c.observe(&e));
     }
 }

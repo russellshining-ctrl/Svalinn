@@ -46,7 +46,8 @@ pub(super) fn serve() -> Result<()> {
 }
 struct Slot {
     child: Option<Child>,
-    spawn_gate: std::sync::Arc<tokio::sync::Semaphore>,
+    starting: Option<tokio::task::JoinHandle<std::io::Result<Child>>>,
+    admission: std::sync::Arc<tokio::sync::Semaphore>,
 }
 pub struct Pool {
     rt: Runtime,
@@ -61,6 +62,7 @@ impl Pool {
             worker.is_absolute() && !timeout.is_zero() && timeout <= Duration::from_secs(60),
             "CONFIG: invalid worker or deadline"
         );
+        let admission = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
         Ok(Self {
             rt: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -70,7 +72,8 @@ impl Pool {
             timeout,
             slots: std::array::from_fn(|_| Slot {
                 child: None,
-                spawn_gate: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+                starting: None,
+                admission: admission.clone(),
             }),
         })
     }
@@ -115,40 +118,46 @@ impl Drop for Pool {
     }
 }
 async fn one(slot: &mut Slot, worker: &Path, store: &Path, budget: Duration, file: &Path) -> Scan {
+    let data = serde_json::to_vec(file)?;
+    ensure!(data.len() <= REQUEST, "LIMIT: path");
+    if slot.child.is_none() && slot.starting.is_none() {
+        // Dispatch cold starts one at a time. Two concurrent CreateProcess calls on
+        // Windows can both stall before either worker reads its first byte. Only
+        // launch is serialized: hot workers and actual scans remain independent.
+        let permit = tokio::time::timeout(budget, slot.admission.clone().acquire_owned())
+            .await
+            .context("TIMEOUT: worker admission")??;
+        let mut c = Command::new(worker);
+        c.env_clear();
+        #[cfg(windows)]
+        c.env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").context("missing SystemRoot")?,
+        );
+        c.arg("--serve")
+            .arg(store)
+            .arg(budget.as_secs().max(1).to_string())
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        slot.starting = Some(tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            c.spawn()
+        }));
+    }
+    let deadline = tokio::time::Instant::now() + budget;
+    if let Some(starting) = slot.starting.as_mut() {
+        // A timeout/cancellation here has NOT submitted a request. Keep the one
+        // in-flight launch for the next call instead of discarding a healthy worker
+        // and repeating the same cold start forever. A dropped pool kills late children.
+        let child = tokio::time::timeout_at(deadline, starting)
+            .await
+            .context("TIMEOUT: worker startup")?;
+        slot.starting.take();
+        slot.child = Some(child??);
+    }
     let exchange = async {
-        let data = serde_json::to_vec(file)?;
-        ensure!(data.len() <= REQUEST, "LIMIT: path");
-        if slot.child.is_none() {
-            let mut c = Command::new(worker);
-            c.env_clear();
-            #[cfg(windows)]
-            c.env(
-                "SystemRoot",
-                std::env::var_os("SystemRoot").context("missing SystemRoot")?,
-            );
-            c.arg("--serve")
-                .arg(store)
-                .arg(budget.as_secs().max(1).to_string())
-                .kill_on_drop(true)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            // CreateProcess can itself block (for instance during OS inspection).
-            // A late child sees no request and is killed on drop. Never accumulate
-            // more than one outstanding creation per slot.
-            let permit = slot
-                .spawn_gate
-                .clone()
-                .try_acquire_owned()
-                .context("WORKER: previous spawn still pending")?;
-            slot.child = Some(
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    c.spawn()
-                })
-                .await??,
-            );
-        }
         let child = slot.child.as_mut().context("missing worker")?;
         let tx = child.stdin.as_mut().context("missing stdin")?;
         tx.write_u32(data.len() as u32).await?;
@@ -161,7 +170,7 @@ async fn one(slot: &mut Slot, worker: &Path, store: &Path, budget: Duration, fil
         rx.read_exact(&mut frame).await?;
         Ok::<Wire, anyhow::Error>(serde_json::from_slice(&frame)?)
     };
-    let result = tokio::time::timeout(budget, exchange)
+    let result = tokio::time::timeout_at(deadline, exchange)
         .await
         .context("TIMEOUT: file scan")
         .and_then(|r| r);
@@ -174,5 +183,35 @@ async fn one(slot: &mut Slot, worker: &Path, store: &Path, budget: Duration, fil
             }
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_startup_timeout_keeps_the_pending_launch_without_submitting_a_file() {
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let pending = tokio::spawn(async move {
+            gate.await.unwrap();
+            Err(std::io::Error::other("result from original launch"))
+        });
+        let mut slot = Slot {
+            child: None,
+            starting: Some(pending),
+            admission: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        };
+        let p = Path::new("never-opened");
+        let e = one(&mut slot, p, p, Duration::from_millis(10), p)
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "TIMEOUT: worker startup");
+        assert!(slot.child.is_none() && slot.starting.is_some());
+        release.send(()).unwrap();
+        let e = one(&mut slot, p, p, Duration::from_secs(1), p)
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "result from original launch");
+        assert!(slot.child.is_none() && slot.starting.is_none());
     }
 }

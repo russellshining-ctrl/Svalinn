@@ -7,6 +7,8 @@ fn obs(at: i64) -> Observation {
         at,
         pid: 24,
         ppid: 12,
+        instance: None,
+        parent_instance: None,
         kind: Kind::Script,
         image: "pwsh".into(),
         parent: "console".into(),

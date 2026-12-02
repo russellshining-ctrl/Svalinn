@@ -283,3 +283,61 @@ fn inherited_directory_acl_is_not_accepted_or_repaired() {
     fs::create_dir(&path).unwrap();
     assert!(matches!(ApprovalStore::open(path), Err(Error::UnsafeStore)));
 }
+
+#[test]
+fn finishing_claim_tolerates_only_bounded_clock_rollback() {
+    for (success, millis) in [(true, 4000), (false, 60000), (true, 60001)] {
+        let (_d, s, p) = setup();
+        let id = p.proposal_id;
+        s.approve(id, &p.expected_state_hash).unwrap();
+        let claim = s.begin_execution(id, &p.expected_state_hash).unwrap();
+        let start = s.load(id).unwrap().last_at;
+        let out =
+            claim.finish_with_clock(success, || start - chrono::TimeDelta::milliseconds(millis));
+        if millis > 60000 {
+            assert_eq!(out, Err(Error::InvalidState));
+            assert_eq!(codes(&s, id).last().unwrap(), "EXECUTION_STARTED");
+        } else {
+            let want = if success {
+                ProposalStatus::Executed
+            } else {
+                ProposalStatus::Failed
+            };
+            assert_eq!(out.unwrap().status, want);
+            assert_eq!(s.load(id).unwrap().last_at, start);
+            assert_eq!(
+                ApprovalStore::open(&s.root)
+                    .unwrap()
+                    .get(id)
+                    .unwrap()
+                    .status,
+                want
+            );
+        }
+        s.verify_ledger().unwrap();
+    }
+}
+
+#[test]
+fn hot_paths_check_only_touched_streams() {
+    let (_d, s, bad) = setup();
+    fs::write(
+        s.root.join(format!("{}.jsonl", bad.proposal_id)),
+        b"changed",
+    )
+    .unwrap();
+    let p = proposal();
+    let id = p.proposal_id;
+    s.create(p.clone()).unwrap();
+    s.get_many([id]).unwrap();
+    s.approve(id, &p.expected_state_hash).unwrap();
+    s.begin_execution(id, &p.expected_state_hash)
+        .unwrap()
+        .finish(true)
+        .unwrap();
+    assert_eq!(
+        s.get_many([id, bad.proposal_id]),
+        Err(Error::AuditTamperDetected)
+    );
+    assert_eq!(s.verify_ledger(), Err(Error::AuditTamperDetected));
+}

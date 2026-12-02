@@ -56,7 +56,8 @@ impl Fixture {
         assert_eq!(self.store.verify_ledger(), Err(BAD));
         assert_eq!(self.store.get(self.id), Err(BAD));
         assert_eq!(self.store.reject(self.id, "Again."), Err(BAD));
-        assert_eq!(self.store.get_many([]), Err(BAD));
+        assert_eq!(self.store.get_many([self.id]), Err(BAD));
+        assert!(self.store.get_many([]).unwrap().is_empty());
         assert!(matches!(
             ApprovalStore::open_with_key(
                 &self.store.root,
@@ -150,7 +151,7 @@ fn missing_anchor_and_uncheckpointed_tail_are_not_repaired() {
 }
 
 #[test]
-fn denied_log_is_signed_and_corruption_blocks_other_proposals() {
+fn denied_corruption_blocks_denial_and_full_sweeps_not_unrelated_reads() {
     let f = Fixture::new();
     assert_eq!(f.store.reject(f.id, "Again."), Err(Error::InvalidState));
     let denied = f.store.root.join("denied.jsonl");
@@ -161,7 +162,18 @@ fn denied_log_is_signed_and_corruption_blocks_other_proposals() {
         contents.replace("INVALID_PROPOSAL_STATE", "INVALID_PROPOSAL_STATA"),
     )
     .unwrap();
-    f.assert_blocked();
+    // A denial touches both streams; ordinary queries verify only the requested proposal.
+    assert_eq!(f.store.get(f.id).unwrap().status, ProposalStatus::Rejected);
+    assert_eq!(f.store.reject(f.id, "Again."), Err(BAD));
+    assert_eq!(f.store.verify_ledger(), Err(BAD));
+    assert!(matches!(
+        ApprovalStore::open_with_key(
+            &f.store.root,
+            &f.store.audit.trust,
+            SigningKey::from_bytes(&[37; 32])
+        ),
+        Err(Error::AuditTamperDetected)
+    ));
 }
 
 #[test]

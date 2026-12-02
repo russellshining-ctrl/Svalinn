@@ -33,3 +33,39 @@ foreach($r in $seen){
 }
 'PASS: actual adapter with fake OS: unarmed = zero writes; both rules preserve IPv4/IPv6 loopback and block sample remote peers.'
 
+
+# Drive the real probe/arm switch and readiness checks, replacing only the
+# token query in this test-local scriptblock. Never execute a real OS mutation.
+$ast=$policy.Ast.Find({param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Test-IsolationAdministrator'},$true)
+$mockPolicy=[scriptblock]::Create($policy.ToString().Replace($ast.Extent.Text,'function Test-IsolationAdministrator { return $admin }'))
+function Get-Service {param($Name) @{Status=$(if ($Name -eq $stopped){'Stopped'}else{'Running'})} }
+function Get-NetFirewallProfile {param($PolicyStore)
+ if($PolicyStore -ne 'ActiveStore'){throw 'wrong policy store'}
+ foreach($i in 1..$profileCount){[pscustomobject]@{Enabled=$enabled;AllowLocalFirewallRules=$local}}
+}
+function Register-ScheduledTask {throw 'unexpected mutation'}
+function New-ScheduledTaskAction {throw 'unexpected arm'}
+$admin=$true;$stopped='';$profileCount=3;$enabled='True';$local='NotConfigured'
+$env:SVALINN_LEASE_MODE='probe'
+& $mockPolicy
+foreach($mode in 'probe','arm'){
+ $env:SVALINN_LEASE_MODE=$mode
+ foreach($case in 'token','MpsSvc','Schedule','profiles','enabled','rules'){
+  $admin=$case -ne 'token'
+  $stopped=$case
+  $profileCount=if($case -eq 'profiles'){2}else{3}
+  $enabled=if($case -eq 'enabled'){'False'}else{'True'}
+  $local=if($case -eq 'rules'){'False'}else{'NotConfigured'}
+  try {& $mockPolicy;throw "unexpected acceptance: $case"} catch {
+   $expected=switch($case){
+    'token' {'administrator or SYSTEM token required'}
+    'MpsSvc' {'service not running: MpsSvc'}
+    'Schedule' {'service not running: Schedule'}
+    default {'effective policy unsupported'}
+   }
+   if($_.Exception.Message -ne $expected){throw}
+  }
+ }
+}
+if($seen.Count -ne 2){throw 'unexpected firewall mutation'}
+'PASS: probe is read-only; probe and arm both reject insufficient token, stopped services, incomplete/disabled profiles or disabled local rules.'

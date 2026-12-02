@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 use super::service::Host;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use edr_behavior::chain::{AllowContext, Observation, risk, tactic};
-use edr_ipc::{Command, Incident, Reply, TelemetryRow};
+use edr_ipc::{Code, Command, Incident, Reply, TelemetryRow};
 use edr_telemetry::Store;
 use std::{
     io::Read,
@@ -18,7 +18,9 @@ use uuid::Uuid;
 pub(super) struct Forensics {
     pub db: Mutex<Store>,
     tx: mpsc::SyncSender<Option<Observation>>,
-    pub drops: AtomicU64,
+    pub drops: Arc<AtomicU64>,
+    pub etw_active: std::sync::atomic::AtomicBool,
+    session: Uuid,
     pub dir: PathBuf,
     pub net: Mutex<crate::contain::Network>,
     pub drill: Mutex<(String, u32, u32)>,
@@ -77,7 +79,9 @@ impl Forensics {
                 net,
                 drill: Mutex::new(("NotRun".into(), 0, 0)),
                 tx,
-                drops: AtomicU64::new(0),
+                drops: Arc::default(),
+                etw_active: false.into(),
+                session: Uuid::new_v4(),
                 dir,
             },
             rx,
@@ -102,11 +106,19 @@ impl Forensics {
             dwell_secs: db.dwell(id)?,
         })
     }
-    pub fn query(&self, c: &Command) -> Result<Reply> {
-        let mut db = self
-            .db
-            .lock()
-            .map_err(|_| anyhow::anyhow!("telemetry unavailable"))?;
+    pub fn query(&self, c: &Command) -> edr_ipc::Result<Reply> {
+        let mut db = self.db.lock().map_err(|_| Code::IpcUnavailable)?;
+        self.query_locked(c, &mut db).map_err(|e| {
+            if e.is::<edr_telemetry::InvalidQuery>() {
+                Code::IpcInvalidParams
+            } else if let Some(code) = e.downcast_ref::<Code>() {
+                *code
+            } else {
+                Code::InternalError
+            }
+        })
+    }
+    fn query_locked(&self, c: &Command, db: &mut Store) -> Result<Reply> {
         let rows = |db: &Store, id: Option<Uuid>, before, limit| -> Result<Vec<TelemetryRow>> {
             Ok(db
                 .query(id, before, limit)?
@@ -120,8 +132,13 @@ impl Forensics {
                 .collect())
         };
         Ok(match c {
+            Command::GetSensorHealth {} => Reply::SensorHealth {
+                dropped: self.drops.load(Ordering::Relaxed),
+                session: self.session,
+                etw_active: cfg!(windows).then(|| self.etw_active.load(Ordering::Relaxed)),
+            },
             Command::QueryTelemetry { before, limit } => Reply::Telemetry {
-                rows: rows(&db, None, *before, *limit)?,
+                rows: rows(db, None, *before, *limit)?,
                 dropped: self.drops.load(Ordering::Relaxed),
             },
             Command::GetAttackChain {
@@ -129,10 +146,10 @@ impl Forensics {
                 limit,
                 incident_id: id,
             } => {
-                let mut rows = rows(&db, Some(*id), *before, *limit)?;
+                let mut rows = rows(db, Some(*id), *before, *limit)?;
                 rows.reverse();
                 Reply::AttackChainTimeline {
-                    incident: Self::incident(&db, *id)?,
+                    incident: Self::incident(db, *id)?,
                     rows,
                 }
             }
@@ -140,7 +157,7 @@ impl Forensics {
                 items: db
                     .incidents(*limit)?
                     .iter()
-                    .map(|id| Self::incident(&db, *id))
+                    .map(|id| Self::incident(db, *id))
                     .collect::<Result<_>>()?,
             },
             Command::SetIncidentFeedback {
@@ -151,7 +168,7 @@ impl Forensics {
                 Reply::RuleFeedback { rules: db.stats()? }
             }
             Command::GetRuleStats {} => Reply::RuleFeedback { rules: db.stats()? },
-            _ => anyhow::bail!("not a query"),
+            _ => return Err(Code::IpcUnknownMethod.into()),
         })
     }
 }
@@ -161,13 +178,14 @@ pub(super) fn consume(host: Weak<Host>, rx: mpsc::Receiver<Option<Observation>>)
     let mut drill: Option<Instant> = None;
     loop {
         let e = rx.recv_timeout(Duration::from_secs(1));
+        if matches!(e, Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected)) {
+            break;
+        }
         let Some(h) = host.upgrade() else { break };
         let Some(f) = &h.forensics else { break };
         let now = chrono::Utc::now().timestamp();
         if cleaned.is_none_or(|v: Instant| v.elapsed() >= Duration::from_secs(60)) {
-            if let Ok(mut n) = f.net.try_lock()
-                && let Err(error) = n.reconcile()
-            {
+            if let Err(error) = h.dispatch_reconcile(now) {
                 eprintln!("network recovery: {error}")
             }
             if let Ok(mut db) = f.db.lock()
@@ -178,11 +196,10 @@ pub(super) fn consume(host: Weak<Host>, rx: mpsc::Receiver<Option<Observation>>)
             cleaned = Some(Instant::now())
         }
         if h.has_vault() && drill.is_none_or(|d| d.elapsed() >= Duration::from_secs(86400)) {
-            let _ = start_drill(&h);
+            if let Err(e) = h.start_drill() {
+                eprintln!("restore drill dispatch: {e}");
+            }
             drill = Some(Instant::now())
-        }
-        if matches!(e, Ok(None)) {
-            break;
         }
         if let Ok(Some(e)) = e {
             let stored = f.db.lock().ok().and_then(|mut db| db.append(&e, now).ok());
@@ -201,40 +218,6 @@ pub(super) fn consume(host: Weak<Host>, rx: mpsc::Receiver<Option<Observation>>)
                 }
                 _ => (),
             }
-        } else if matches!(e, Err(mpsc::RecvTimeoutError::Disconnected)) {
-            break;
         }
     }
-}
-pub(super) fn start_drill(h: &Arc<Host>) -> Result<Reply> {
-    let f = h.forensics.as_ref().context("no forensics")?;
-    let mut d = f
-        .drill
-        .lock()
-        .map_err(|_| anyhow::anyhow!("drill unavailable"))?;
-    if d.0 != "Running" {
-        *d = ("Running".into(), 0, 0);
-        let weak = Arc::downgrade(h);
-        std::thread::spawn(move || {
-            if let Some(h) = weak.upgrade()
-                && let Some(f) = &h.forensics
-            {
-                let result = h.drill_all();
-                if let Ok(mut d) = f.drill.lock() {
-                    *d = match result {
-                        Ok((n, b)) => ((if b == 0 { "Complete" } else { "Failed" }).into(), n, b),
-                        Err(e) => {
-                            eprintln!("restore integrity drill: {e}");
-                            ("Failed".into(), 0, 0)
-                        }
-                    }
-                }
-            }
-        });
-    }
-    Ok(Reply::RestoreDrill {
-        state: d.0.clone(),
-        checked: d.1,
-        failed: d.2,
-    })
 }

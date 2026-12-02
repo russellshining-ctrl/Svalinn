@@ -29,6 +29,10 @@ fn endpoint(path: &str) -> Result<Endpoint> {
 #[serde(deny_unknown_fields)]
 pub struct Base {
     socket: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etw_active: Option<bool>,
     watermark: i64,
     drops: u64,
     quarantine: BTreeSet<Uuid>,
@@ -41,6 +45,14 @@ async fn ask(e: &Endpoint, cmd: Command) -> Result<Reply> {
 }
 pub async fn snapshot(socket: &str) -> Result<Base> {
     let e = endpoint(socket)?;
+    let Reply::SensorHealth {
+        dropped: health_drops,
+        session,
+        etw_active,
+    } = ask(&e, Command::GetSensorHealth {}).await?
+    else {
+        bail!("inconclusive: missing daemon health")
+    };
     let Reply::Telemetry { rows, dropped } = ask(
         &e,
         Command::QueryTelemetry {
@@ -52,6 +64,10 @@ pub async fn snapshot(socket: &str) -> Result<Base> {
     else {
         bail!("unexpected telemetry reply")
     };
+    ensure!(
+        health_drops == dropped,
+        "inconclusive: telemetry loss during snapshot"
+    );
     let Reply::Quarantine { items: q } = ask(&e, Command::ListQuarantine { limit: 100 }).await?
     else {
         bail!("unexpected vault reply")
@@ -76,6 +92,8 @@ pub async fn snapshot(socket: &str) -> Result<Base> {
     );
     Ok(Base {
         socket: socket.to_owned(),
+        session: Some(session),
+        etw_active,
         watermark: rows.first().map_or(0, |r| r.seq),
         drops: dropped,
         quarantine: q.into_iter().map(|i| i.quarantine_id).collect(),
@@ -109,6 +127,20 @@ pub async fn verify(
         before.drops == after.drops && after.watermark >= before.watermark,
         "inconclusive: telemetry loss or reset"
     );
+    ensure!(
+        before.session.is_some() && before.session == after.session,
+        "inconclusive: daemon session changed"
+    );
+    if cfg!(windows) && !matches!(r.scenario, Scenario::NativeProcess) {
+        ensure!(
+            before.etw_active == Some(true) && after.etw_active == Some(true),
+            "inconclusive: ETW unavailable"
+        );
+    }
+    let birth = r
+        .instance
+        .filter(|b| *b != 0)
+        .ok_or_else(|| anyhow::anyhow!("inconclusive: receipt lacks process birth"))?;
     if zero {
         ensure!(
             before.host == after.host && before.quarantine == after.quarantine,
@@ -118,6 +150,10 @@ pub async fn verify(
     let e = endpoint(socket)?;
     let mut cursor = i64::MAX;
     let mut observed: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+    use edr_behavior::chain::Kind;
+    let mut candidates = Vec::new();
+    let mut children: BTreeMap<(u32, u64), Vec<(u32, u64)>> = BTreeMap::new();
+    let mut sources = BTreeSet::new();
     let mut samples = 0;
     let mut drained = false;
     for _ in 0..32 {
@@ -152,18 +188,25 @@ pub async fn verify(
                 break;
             }
             let o = row.observation;
+            let upper = if r.scenario == Scenario::NativeProcess {
+                end.saturating_add(5)
+            } else {
+                end
+            };
             if row.seq <= after.watermark
-                && o.pid == r.pid
-                && (r.start..=end).contains(&o.at)
-                && ["svalinn-sim", "svalinn-sim.exe"]
-                    .iter()
-                    .any(|n| o.image.eq_ignore_ascii_case(n))
+                && (r.start..=upper).contains(&o.at)
+                && o.pid != 0
+                && let Some(child) = o.instance.filter(|b| *b != 0)
             {
-                observed
-                    .entry(row.incident_id)
-                    .or_default()
-                    .insert(o.technique);
-                samples += 1;
+                if o.kind == Kind::Process
+                    && let Some(parent) = o.parent_instance.filter(|p| *p > 0 && *p <= child)
+                {
+                    children
+                        .entry((o.ppid, parent))
+                        .or_default()
+                        .push((o.pid, child));
+                }
+                candidates.push((row.incident_id, o, child));
             }
         }
         if drained {
@@ -174,6 +217,35 @@ pub async fn verify(
         drained,
         "inconclusive: query budget or retention boundary reached"
     );
+    let root = (r.pid, birth);
+    let mut lineage = BTreeSet::from([root]);
+    let mut queue = vec![root];
+    while let Some(key) = queue.pop() {
+        for child in children.remove(&key).unwrap_or_default() {
+            if lineage.insert(child) {
+                queue.push(child);
+            }
+        }
+    }
+    for (id, o, token) in candidates {
+        let key = (o.pid, token);
+        if !lineage.contains(&key)
+            || key == root
+                && !["svalinn-sim", "svalinn-sim.exe"]
+                    .iter()
+                    .any(|s| o.image.eq_ignore_ascii_case(s))
+        {
+            continue;
+        }
+        if r.scenario == Scenario::NativeProcess
+            && (key != root || o.kind != Kind::ProcessExit || o.source != "win32_process_exit")
+        {
+            continue;
+        }
+        sources.insert(o.source);
+        observed.entry(id).or_default().insert(o.technique);
+        samples += 1;
+    }
     let ids: BTreeSet<_> = observed.keys().copied().collect();
     ensure!(
         ids.len() == expected,
@@ -214,8 +286,22 @@ pub async fn verify(
             "new Pending proposals do not correspond one-to-one with incidents"
         );
     }
+    let Reply::SensorHealth {
+        dropped: health_drops,
+        session,
+        etw_active,
+    } = ask(&e, Command::GetSensorHealth {}).await?
+    else {
+        bail!("missing sensor health")
+    };
+    ensure!(
+        health_drops == before.drops
+            && Some(session) == before.session
+            && etw_active == after.etw_active,
+        "inconclusive: sensor session or coverage changed"
+    );
     Ok(
-        serde_json::json!({"ok":true,"matched_observations":samples,"incidents":observed,"canary_contents":"unchanged","host_and_vault_snapshots_checked":zero,"coalescing_checked":r.scenario.burst()}),
+        serde_json::json!({"ok":true,"matched_observations":samples,"sources":sources,"pid":r.pid,"instance":birth,"etw_active":after.etw_active,"incidents":observed,"canary_contents":"unchanged","host_and_vault_snapshots_checked":zero,"coalescing_checked":r.scenario.burst()}),
     )
 }
 

@@ -11,6 +11,7 @@ TEXT = {
     "zh-Hans": ("取证", "网络隔离", "刷新事件", "标记为误报", "申请隔离", "申请恢复连接", "测试备份还原", "事件 · 风险 · 条数", "时间线（本地时间）", "隔离五分钟会中断远程连接，本机控制台仍可使用。现在执行吗？", "要移除 Svalinn 的隔离规则，让主机恢复原有的网络连接吗？", "暂无符合条件的事件", "已保存误报反馈", "等待服务响应", "备份还原自检"),
 }
 from forensics_strings import EXTRA
+from strings import CAT, ERROR
 TEXT.update({k:tuple(v.split('|')) for k,v in EXTRA.items()})
 STATE = {
     "zh-Hant": dict(Ready="可申請", Unavailable="未啟用", Unverified="未確認", Isolated="已隔離", Applying="套用中", RecoveryRequired="需要檢查恢復狀態", Running="執行中", Complete="完成", Failed="失敗", NotRun="尚未執行"),
@@ -76,7 +77,7 @@ class ForensicsPage:
             try:
                 result, err = self.a.agent.forensics(method, **params), None
             except Exception as exc:
-                result, err = None, getattr(exc,"code","IPC_UNAVAILABLE")
+                result, err = None, getattr(exc,"code","INTERNAL_ERROR")
             self.q.put((method,callback,result,err))
         threading.Thread(target=run, daemon=True).start()
 
@@ -88,7 +89,7 @@ class ForensicsPage:
                 if m=="GetHostIsolation":
                     self.state,self.until="Unverified",0
                     self.render()
-                self.note.configure(text=err)
+                self.note.configure(text=f"{CAT[self.a.lang][ERROR.get(err, 'failure')]}  {err}")
             else:
                 cb(val)
         self.a.root.after(120, self.poll)

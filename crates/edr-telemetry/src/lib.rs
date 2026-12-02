@@ -1,11 +1,20 @@
 #![forbid(unsafe_code)]
 use anyhow::{Result, ensure};
 use edr_behavior::chain::{AllowContext, Correlator, Observation};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use uuid::Uuid;
 pub const DEFAULT_DAYS: u16 = 90;
 pub const DEFAULT_BYTES: u64 = 256 * 1024 * 1024;
+/// Invalid cursor, limit, or incident target (not a storage/transport failure).
+#[derive(Debug)]
+pub struct InvalidQuery;
+impl std::fmt::Display for InvalidQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid telemetry query or incident target")
+    }
+}
+impl std::error::Error for InvalidQuery {}
 pub struct Store {
     db: Connection,
     days: u16,
@@ -96,7 +105,7 @@ impl Store {
         before: i64,
         limit: u16,
     ) -> Result<Vec<(i64, Uuid, Observation)>> {
-        ensure!((1..=100).contains(&limit) && before > 0, "query limits");
+        ensure!((1..=100).contains(&limit) && before > 0, InvalidQuery);
         let sql = if id.is_some() {
             "SELECT seq,incident,body FROM events WHERE seq<?1 AND incident=?3 ORDER BY seq DESC LIMIT ?2"
         } else {
@@ -115,20 +124,20 @@ impl Store {
         Ok(out)
     }
     pub fn summary(&self, id: Uuid) -> Result<(i64, i64, u64, u8)> {
-        Ok(self.db.query_row("SELECT min(at),max(at),count(*),min(100,max(weight)+CASE WHEN count(DISTINCT CASE WHEN weight>0 THEN rule END)>1 THEN 20 ELSE 0 END) FROM events WHERE incident=? HAVING count(*)>0",[id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,u64::from(r.get::<_,u32>(2)?),r.get(3)?)))?)
+        Ok(self.db.query_row("SELECT min(at),max(at),count(*),min(100,max(weight)+CASE WHEN count(DISTINCT CASE WHEN weight>0 THEN rule END)>1 THEN 20 ELSE 0 END) FROM events WHERE incident=? HAVING count(*)>0",[id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,u64::from(r.get::<_,u32>(2)?),r.get(3)?))).optional()?.ok_or(InvalidQuery)?)
     }
     pub fn dwell(&self, id: Uuid) -> Result<i64> {
         Ok(self.db.query_row("SELECT coalesce(min(CASE WHEN weight>0 THEN at END)-min(at),0) FROM events WHERE incident=?",[id.to_string()],|r|r.get(0))?)
     }
     pub fn incidents(&self, limit: u16) -> Result<Vec<Uuid>> {
-        ensure!((1..=100).contains(&limit), "limit");
+        ensure!((1..=100).contains(&limit), InvalidQuery);
         let mut q=self.db.prepare("SELECT incident FROM events WHERE weight>0 GROUP BY incident ORDER BY max(seq) DESC LIMIT ?")?;
         q.query_map([limit], |r| r.get::<_, String>(0))?
             .map(|s| Ok(Uuid::parse_str(&s?)?))
             .collect()
     }
     pub fn feedback(&mut self, id: Uuid, fp: bool) -> Result<()> {
-        ensure!(self.summary(id)?.3 > 0, "unknown finding");
+        ensure!(self.summary(id)?.3 > 0, InvalidQuery);
         self.db.execute(
             "INSERT INTO feedback VALUES(?,?) ON CONFLICT(incident) DO UPDATE SET fp=excluded.fp",
             params![id.to_string(), fp],

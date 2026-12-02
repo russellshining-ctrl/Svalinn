@@ -116,6 +116,8 @@ impl Sensor {
                             kind: Kind::Network,
                             pid: *pid,
                             ppid: 0,
+                            instance: None,
+                            parent_instance: None,
                             image: String::new(),
                             parent: String::new(),
                             source: "posix_tcp_snapshot".into(),

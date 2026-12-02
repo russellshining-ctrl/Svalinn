@@ -103,11 +103,13 @@ class Agent:
                                capture_output=True, timeout=12, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             obj=json.loads(r.stderr if r.returncode else r.stdout)
             if r.returncode:
-                raise Problem(obj["code"] if stable(obj.get("code")) else "IPC_UNAVAILABLE")
+                raise Problem(obj["code"] if stable(obj.get("code")) else "IPC_INVALID_RESPONSE")
             if obj.get("code") != expected[method]:
                 raise ValueError
             return obj
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
+            raise Problem("IPC_TIMEOUT") from None
+        except OSError:
             raise Problem("IPC_UNAVAILABLE") from None
         except (ValueError, KeyError, AttributeError):
             raise Problem("IPC_INVALID_RESPONSE") from None

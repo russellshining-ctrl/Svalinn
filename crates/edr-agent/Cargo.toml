@@ -15,7 +15,7 @@ edr-telemetry={path="../edr-telemetry"}
 edr-approval={path="../edr-approval"}
 edr-ipc={path="../edr-ipc"}
 edr-behavior={path="../edr-behavior"}
-tokio={version="1",features=["rt","macros","sync","time"]}
+tokio={version="1",features=["rt","macros","sync","time","process","io-util"]}
 edr-scanner = {path="../edr-scanner"}
 edr-updater = {path="../edr-updater"}
 edr-core = {path="../edr-core"}
@@ -37,3 +37,4 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 ferrisetw = "1.2.0"
 winapi-util = "0.1"
+winsafe = { version = "0.0.29", features = ["kernel"] }

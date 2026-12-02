@@ -37,6 +37,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace
+      - name: Windows native event (positive; no fallback or skip)
+        if: runner.os == 'Windows'
+        run: python -B tests/sim_daemon_smoke.py target/debug/svalinn.exe target/debug/svalinn-sim.exe --native-positive
+      - name: Windows inert fixture (rejection only)
+        if: runner.os == 'Windows'
+        run: python -B tests/sim_daemon_smoke.py target/debug/svalinn.exe target/debug/svalinn-sim.exe
       - name: M2 private IPC and approval lifecycle (offline)
         shell: bash
         run: |

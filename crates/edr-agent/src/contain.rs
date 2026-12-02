@@ -106,7 +106,9 @@ impl Network {
             self.state = "RecoveryRequired";
             run("arm", id, until)?;
             if let Err(e) = run("apply", id, until) {
-                let _ = self.clear(&mut run);
+                if let Err(clear_err) = self.clear(&mut run) {
+                    anyhow::bail!("apply failed: {e:#}; rollback also failed: {clear_err:#}");
+                }
                 return Err(e);
             }
             self.state = "Isolated";
@@ -125,17 +127,17 @@ impl Network {
         self.state = if self.enabled { "Ready" } else { "Unavailable" };
         Ok(())
     }
+    pub fn needs_reconcile(&self, now: i64) -> bool {
+        self.lease.as_ref().is_some_and(|l| l.until <= now)
+    }
     pub fn reconcile(&mut self) -> Result<()> {
-        if self.lease.is_some() && self.until() <= chrono::Utc::now().timestamp() {
+        if self.needs_reconcile(chrono::Utc::now().timestamp()) {
             self.clear(&mut native)?;
         }
         Ok(())
     }
 }
 fn platform_available() -> bool {
-    if cfg!(windows) {
-        return true;
-    }
     // PF is an administrator-managed profile, not a public macOS product API.
     if cfg!(target_os = "macos")
         && std::env::var("SVALINN_MANAGED_PF_PROFILE").as_deref() != Ok("1")
@@ -150,78 +152,233 @@ fn native(_: &str, _: Uuid, _: i64) -> Result<()> {
 }
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
 fn native(mode: &str, id: Uuid, until: i64) -> Result<()> {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new("/usr/bin/python3")
-        .env_clear()
-        .current_dir("/")
-        .args([
-            "-I",
-            "-c",
-            include_str!("contain_posix.py"),
-            mode,
-            &id.to_string(),
-            &until.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()?;
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "POSIX containment {mode} failed");
-            return Ok(());
-        }
-        if start.elapsed() >= Duration::from_secs(35) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("POSIX containment {mode} timed out")
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut cmd = std::process::Command::new("/usr/bin/python3");
+    cmd.env_clear().current_dir("/").args([
+        "-I",
+        "-c",
+        include_str!("contain_posix.py"),
+        mode,
+        &id.to_string(),
+        &until.to_string(),
+    ]);
+    run_helper(cmd, "POSIX", mode, std::time::Duration::from_secs(35))
 }
 #[cfg(all(windows, not(test)))]
 fn native(mode: &str, id: Uuid, until: i64) -> Result<()> {
-    use std::{
-        os::windows::process::CommandExt,
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
+    use std::{os::windows::process::CommandExt, process::Command};
     let exe = PathBuf::from(std::env::var_os("SystemRoot").context("no Windows system root")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut child = Command::new(exe)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("contain.ps1"),
-        ])
-        .env("SVALINN_LEASE", id.to_string())
-        .env("SVALINN_LEASE_MODE", mode)
-        .env("SVALINN_LEASE_UNTIL", until.to_string())
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "Windows containment {mode} failed");
-            return Ok(());
-        }
-        if start.elapsed() > Duration::from_secs(22) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("Windows containment {mode} timed out")
-        }
-        std::thread::sleep(Duration::from_millis(50))
-    }
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        include_str!("contain.ps1"),
+    ])
+    .env("SVALINN_LEASE", id.to_string())
+    .env("SVALINN_LEASE_MODE", mode)
+    .env("SVALINN_LEASE_UNTIL", until.to_string())
+    .creation_flags(0x08000000);
+    run_helper(cmd, "Windows", mode, std::time::Duration::from_secs(22))
 }
+
+#[cfg(any(test, windows, target_os = "linux", target_os = "macos"))]
+fn run_helper(
+    cmd: std::process::Command,
+    platform: &str,
+    mode: &str,
+    budget: std::time::Duration,
+) -> Result<()> {
+    use std::process::Stdio;
+    use tokio::{
+        io::AsyncReadExt,
+        time::{Duration, timeout},
+    };
+    const CAP: usize = 4096;
+    // The sync entry point can be called from a Tokio service. Give this child
+    // and both its I/O and timeout a private reactor; never nest block_on.
+    let result = std::thread::scope(|scope| {
+        scope
+            .spawn(move || -> Result<()> {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let outcome = rt.block_on(async move {
+                    let mut child = tokio::process::Command::from(cmd)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped())
+                        .kill_on_drop(true)
+                        .spawn()
+                        .context("starting helper")?;
+                    let mut pipe = child.stderr.take().context("missing stderr")?;
+                    let mut buf = [0; CAP];
+                    let mut prefix = Vec::with_capacity(CAP);
+                    let mut eof = false;
+                    let status = {
+                        let wait = timeout(budget, child.wait());
+                        tokio::pin!(wait);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                s = &mut wait => break s,
+                                n = pipe.read(&mut buf), if !eof => {
+                                    let n = n?;
+                                    eof = n == 0;
+                                    prefix.extend_from_slice(&buf[..n.min(CAP-prefix.len())]);
+                                }
+                            }
+                        }
+                    };
+                    if status.is_err() {
+                        let _ = child.start_kill();
+                        let _ = timeout(Duration::from_secs(1), child.wait()).await;
+                    }
+                    // Collect buffered bytes even if wait won the race. A descendant
+                    // holding stderr open cannot extend the operation indefinitely.
+                    let _ = timeout(Duration::from_millis(250), async {
+                        while !eof && prefix.len() < CAP {
+                            let n = pipe.read(&mut buf).await?;
+                            eof = n == 0;
+                            prefix.extend_from_slice(&buf[..n.min(CAP - prefix.len())]);
+                        }
+                        Ok::<(), std::io::Error>(())
+                    })
+                    .await
+                    .ok()
+                    .transpose()?;
+                    let reason = match status {
+                        Ok(Ok(s)) if s.success() => return Ok(()),
+                        Ok(Ok(s)) => s.to_string(),
+                        Ok(Err(e)) => format!("wait: {e}"),
+                        Err(_) => "timed out".to_owned(),
+                    };
+                    let summary = stderr_summary(&prefix);
+                    anyhow::bail!("{reason}: {}", summary.trim())
+                });
+                // Windows implements reads from anonymous child pipes with a blocking
+                // adapter. An inherited write end must not stall destruction of the reactor.
+                rt.shutdown_background();
+                outcome
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("helper monitor panicked"))?
+    });
+    result.map_err(|e| anyhow::anyhow!("{platform} containment {mode} failed: {e:#}"))
+}
+
+#[cfg(any(test, windows, target_os = "linux", target_os = "macos"))]
+fn stderr_summary(prefix: &[u8]) -> String {
+    let mut result = String::new();
+    for c in String::from_utf8_lossy(prefix).chars() {
+        let c = if c.is_control() || c.is_whitespace() {
+            ' '
+        } else {
+            c
+        };
+        if result.len() + c.len_utf8() > 4096 {
+            break;
+        }
+        result.push(c);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn apply_and_clear_failure_preserves_both_causes_and_recovery_lease() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let mut n = Network::open(t.path())?;
+        n.enable_fixture();
+        let mut calls = Vec::new();
+        let id = Uuid::new_v4();
+        let e = n
+            .execute_with("isolate:60", id, |mode, _, _| {
+                calls.push(mode.to_owned());
+                match mode {
+                    "arm" => Ok(()),
+                    "apply" => anyhow::bail!("policy rejected"),
+                    "clear" => anyhow::bail!("watchdog unavailable"),
+                    _ => unreachable!(),
+                }
+            })
+            .unwrap_err()
+            .to_string();
+        assert_eq!(calls, ["arm", "apply", "clear"]);
+        assert!(
+            e.contains("apply failed: policy rejected")
+                && e.contains("rollback also failed: watchdog unavailable"),
+            "{e}"
+        );
+        for net in [&n, &Network::open(t.path())?] {
+            assert_eq!(net.state, "RecoveryRequired");
+            assert_eq!(net.target(None)?, format!("restore:{id}"));
+        }
+        Ok(())
+    }
+    #[test]
+    fn stderr_flood_is_bounded_single_line_and_drained_before_exit() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = std::process::Command::new("powershell.exe");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::Error.WriteLine('first');[Console]::Error.Write(('x'*131072));[Console]::Error.Write('OMITTED');exit 7"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args([
+                "-c",
+                "printf 'first\n' >&2; head -c 131072 /dev/zero >&2; printf OMITTED >&2; exit 7",
+            ]);
+            c
+        };
+        let msg = run_helper(cmd, "test", "probe", std::time::Duration::from_secs(12))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("test containment probe failed:")
+                && msg.contains("first")
+                && !msg.contains("timed out"),
+            "{msg}"
+        );
+        assert!(msg.len() < 4200 && !msg.contains("OMITTED") && !msg.chars().any(char::is_control));
+    }
+    #[test]
+    fn malformed_stderr_stays_within_the_utf8_output_cap() {
+        let s = stderr_summary(&[0xff; 4096]);
+        assert!(s.starts_with(char::REPLACEMENT_CHARACTER) && s.len() <= 4096);
+    }
+    #[test]
+    fn timeout_retains_already_written_stderr() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = std::process::Command::new("powershell.exe");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Error.WriteLine('before-timeout');Start-Sleep -Seconds 20",
+            ]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", "echo before-timeout >&2; exec sleep 20"]);
+            c
+        };
+        let e = run_helper(cmd, "test", "probe", std::time::Duration::from_secs(4))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("timed out") && e.contains("before-timeout"),
+            "{e}"
+        );
+    }
     #[test]
     fn missing_watchdog_never_applies_and_stale_restore_is_refused() -> Result<()> {
         let t = tempfile::tempdir()?;

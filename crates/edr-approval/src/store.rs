@@ -95,12 +95,25 @@ pub struct ExecutionClaim<'a> {
 }
 impl ExecutionClaim<'_> {
     pub fn finish(self, succeeded: bool) -> Result<Snapshot> {
+        self.finish_with_clock(succeeded, Utc::now)
+    }
+    fn finish_with_clock(
+        self,
+        succeeded: bool,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<Snapshot> {
         let _lock = self.store.lock()?;
-        self.store.audit.verify_except(Some(&self.id.to_string()))?;
         let history = self.store.load(self.id)?;
+        let now = clock();
+        const MAX_TERMINAL_CLOCK_ROLLBACK: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+        if history.last_at - now > MAX_TERMINAL_CLOCK_ROLLBACK {
+            return Err(Error::InvalidState);
+        }
+        // Only the terminal receipt may clamp; approval/expiry checks remain strict.
+        let at = now.max(history.last_at);
         self.store.record(
             history,
-            Utc::now(),
+            at,
             if succeeded {
                 Event::ExecutionSucceeded
             } else {
@@ -176,7 +189,6 @@ impl ApprovalStore {
         p.validate()?;
         let _lock = self.lock()?;
         let stream = p.proposal_id.to_string();
-        self.audit.verify_except(Some(&stream))?;
         let verified = self.audit.read(&stream)?;
         let now = Utc::now();
         if p.created_at > now {
@@ -269,7 +281,6 @@ impl ApprovalStore {
     }
     fn access(&self, id: Uuid, command: Command<'_>) -> Result<Snapshot> {
         let _lock = self.lock()?;
-        self.audit.verify_except(Some(&id.to_string()))?;
         self.access_locked(id, command, Utc::now)
     }
     // The caller holds the store lock, including while sampling wall time.
@@ -334,10 +345,9 @@ impl ApprovalStore {
     pub fn get(&self, id: Uuid) -> Result<Snapshot> {
         self.access(id, Command::Read)
     }
-    /// One integrity sweep under one lock, including when the pending index is empty.
+    /// Verify just the requested streams under one lock. Use verify_ledger for a full sweep.
     pub fn get_many(&self, ids: impl IntoIterator<Item = Uuid>) -> Result<Vec<Snapshot>> {
         let _lock = self.lock()?;
-        self.audit.verify_except(None)?;
         ids.into_iter()
             .map(|id| self.access_locked(id, Command::Read, Utc::now))
             .collect()

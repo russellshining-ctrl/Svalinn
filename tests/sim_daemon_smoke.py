@@ -1,6 +1,6 @@
 """Offline IPC smoke with a real, disposable daemon. No Confirm or host actions.
-Usage: python tests/sim_daemon_smoke.py <svalinn> <svalinn-sim>
-This checks verifier honesty, not native fileless attack coverage.
+Usage: python tests/sim_daemon_smoke.py <svalinn> <svalinn-sim> [--native-positive]
+Default: rejection only. --native-positive: requires a real Windows kernel exit signal.
 """
 import hashlib
 import json
@@ -12,13 +12,26 @@ import tempfile
 import time
 import uuid
 
-daemon, sim = (Path(p).resolve(strict=True) for p in sys.argv[1:])
+positive = sys.argv[3:] == ["--native-positive"]
+if sys.argv[3:] and not positive:
+    raise ValueError("unknown mode")
+if positive and os.name != "nt":
+    raise RuntimeError("positive test requires Windows, not skipped")
+daemon, sim = (Path(p).resolve(strict=True) for p in sys.argv[1:3])
 feed = Path(__file__).resolve().parents[1] / "docs/TASK_1_4A_DEMO"
 lab = Path(tempfile.gettempdir()) / ("svalinn_canary_lab-" + str(uuid.uuid4()))
 
 
 def command(*argv, expect=None):
-    p = subprocess.run(argv, capture_output=True, timeout=90)
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            out, err = process.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        p = subprocess.CompletedProcess(argv, process.returncode, out, err)
+        p.pid = process.pid
     print([str(x) for x in argv], p.returncode, p.stdout.decode(errors="replace"),
           p.stderr.decode(errors="replace"), flush=True)
     if expect is not None and p.returncode != expect:
@@ -52,20 +65,30 @@ with tempfile.TemporaryDirectory() as d:
                 if child.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("daemon not ready")
                 time.sleep(.1)
-            command(sim, "run", "--scenario", "fileless-lolbin", "--sandbox", lab,
+            run = command(sim, "run", "--scenario", "native-process" if positive else "fileless-lolbin", "--sandbox", lab,
                     "--ipc-socket", endpoint, expect=0)
             saved = {p.name: p.read_bytes() for p in lab.iterdir()}
-            time.sleep(2)
-            result = command(sim, "verify", "--sandbox", lab, "--ipc-socket", endpoint,
-                             "--expect-incident-count", "1", "--expect-zero-silent-mutation")
-            report = json.loads(result.stdout)
-            if result.returncode == 0:
-                assert report["ok"] and report["matched_observations"] >= 2
-                print("native tagged detection observed")
-            else:
-                assert not report["ok"] and ("run-attributed incidents" in report["error"] or
-                                              "missing daemon-observed technique" in report["error"]), report
-                print("native coverage NOT demonstrated; verifier correctly refused")
+            deadline = time.monotonic() + 25
+            while True:
+                result = command(sim, "verify", "--sandbox", lab, "--ipc-socket", endpoint,
+                                 "--expect-incident-count", "1", "--expect-zero-silent-mutation")
+                report = json.loads(result.stdout)
+                if not positive:
+                    assert result.returncode != 0 and not report["ok"], report
+                    assert any(reason in report["error"] for reason in
+                               ("run-attributed incidents", "missing daemon-observed technique",
+                                "ETW unavailable")), report
+                    print("PASS refusal only: no native fileless coverage claimed")
+                    break
+                if result.returncode == 0:
+                    assert report["ok"] and report["sources"] == ["win32_process_exit"], report
+                    assert report["pid"] == run.pid and report["instance"] > 0, report
+                    assert report["matched_observations"] >= 1 and len(report["incidents"]) == 1
+                    print("PASS positive: kernel-signalled exit independently matched run PID", run.pid)
+                    break
+                if "observed 0" not in report["error"] or time.monotonic() >= deadline:
+                    raise RuntimeError(f"positive native evidence missing: {report}")
+                time.sleep(.5)
             assert {p.name: p.read_bytes() for p in lab.iterdir()} == saved
             assert not list(vault.iterdir())
         finally:
