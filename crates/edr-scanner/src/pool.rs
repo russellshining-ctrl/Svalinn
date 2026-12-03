@@ -50,7 +50,7 @@ struct Slot {
     admission: std::sync::Arc<tokio::sync::Semaphore>,
 }
 pub struct Pool {
-    rt: Runtime,
+    rt: Option<Runtime>,
     worker: PathBuf,
     store: PathBuf,
     timeout: Duration,
@@ -64,9 +64,11 @@ impl Pool {
         );
         let admission = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
         Ok(Self {
-            rt: tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?,
+            rt: Some(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?,
+            ),
             worker,
             store,
             timeout,
@@ -84,47 +86,62 @@ impl Pool {
         cancel: impl std::future::Future<Output = ()>,
     ) -> Option<Scan> {
         let slot = &mut self.slots[0];
-        self.rt.block_on(async {
-            tokio::select! {
-                biased;
-                ()=cancel=>{if let Some(mut child)=slot.child.take(){let _=child.kill().await;} None},
-                result=one(slot,&self.worker,&self.store,self.timeout,path)=>Some(result)
-            }
-        })
+        self.rt
+            .as_ref()
+            .expect("pool runtime active")
+            .block_on(async {
+                tokio::select! {
+                    biased;
+                    ()=cancel=>{if let Some(mut child)=slot.child.take(){let _=child.kill().await;} None},
+                    result=one(slot,&self.worker,&self.store,self.timeout,path)=>Some(result)
+                }
+            })
     }
     /// Preserve input order; only the affected worker is retired on failure.
     pub fn scan_pair(&mut self, paths: &[PathBuf]) -> Vec<Scan> {
         let [left, right] = &mut self.slots;
-        self.rt.block_on(async {
-            match paths {
-                [p] => vec![one(left, &self.worker, &self.store, self.timeout, p).await],
-                [p, q] => {
-                    let (a, b) = tokio::join!(
-                        one(left, &self.worker, &self.store, self.timeout, p),
-                        one(right, &self.worker, &self.store, self.timeout, q)
-                    );
-                    vec![a, b]
+        self.rt
+            .as_ref()
+            .expect("pool runtime active")
+            .block_on(async {
+                match paths {
+                    [p] => vec![one(left, &self.worker, &self.store, self.timeout, p).await],
+                    [p, q] => {
+                        let (a, b) = tokio::join!(
+                            one(left, &self.worker, &self.store, self.timeout, p),
+                            one(right, &self.worker, &self.store, self.timeout, q)
+                        );
+                        vec![a, b]
+                    }
+                    _ => vec![Err(anyhow::anyhow!("CONFIG: expected one or two paths"))],
                 }
-                _ => vec![Err(anyhow::anyhow!("CONFIG: expected one or two paths"))],
-            }
-        })
+            })
     }
 }
 impl Drop for Pool {
     fn drop(&mut self) {
-        for c in self.slots.iter_mut().filter_map(|s| s.child.as_mut()) {
-            let _ = self.rt.block_on(c.kill());
+        if let Some(rt) = self.rt.take() {
+            for mut c in self.slots.iter_mut().filter_map(|s| s.child.take()) {
+                let _ = rt.block_on(c.kill());
+            }
+            for s in &mut self.slots {
+                if let Some(h) = s.starting.take() {
+                    h.abort();
+                }
+            }
+            rt.shutdown_timeout(Duration::from_secs(2));
         }
     }
 }
 async fn one(slot: &mut Slot, worker: &Path, store: &Path, budget: Duration, file: &Path) -> Scan {
     let data = serde_json::to_vec(file)?;
     ensure!(data.len() <= REQUEST, "LIMIT: path");
+    let deadline = tokio::time::Instant::now() + budget;
     if slot.child.is_none() && slot.starting.is_none() {
         // Dispatch cold starts one at a time. Two concurrent CreateProcess calls on
         // Windows can both stall before either worker reads its first byte. Only
         // launch is serialized: hot workers and actual scans remain independent.
-        let permit = tokio::time::timeout(budget, slot.admission.clone().acquire_owned())
+        let permit = tokio::time::timeout_at(deadline, slot.admission.clone().acquire_owned())
             .await
             .context("TIMEOUT: worker admission")??;
         let mut c = Command::new(worker);
@@ -146,7 +163,6 @@ async fn one(slot: &mut Slot, worker: &Path, store: &Path, budget: Duration, fil
             c.spawn()
         }));
     }
-    let deadline = tokio::time::Instant::now() + budget;
     if let Some(starting) = slot.starting.as_mut() {
         // A timeout/cancellation here has NOT submitted a request. Keep the one
         // in-flight launch for the next call instead of discarding a healthy worker
@@ -213,5 +229,22 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.to_string(), "result from original launch");
         assert!(slot.child.is_none() && slot.starting.is_none());
+    }
+    #[tokio::test]
+    async fn admission_wait_respects_single_call_budget() {
+        let admission = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let _held = admission.clone().acquire_owned().await.unwrap();
+        let mut slot = Slot {
+            child: None,
+            starting: None,
+            admission,
+        };
+        let p = Path::new("never-opened");
+        let start = tokio::time::Instant::now();
+        let e = one(&mut slot, p, p, Duration::from_millis(50), p)
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "TIMEOUT: worker admission");
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

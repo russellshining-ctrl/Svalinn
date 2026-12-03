@@ -1,6 +1,10 @@
 //! Read-only manifest providers; never request or log registry value data.
 use super::{Actor, Log, behavior_pid};
 const WINDOWS_EPOCH: u64 = 116444736000000000;
+// Windows QPC-converted ETW timestamps and KeQuerySystemTime (GetProcessTimes)
+// can differ by up to one system timer tick (~15.6 ms).
+const ETW_PROCESS_SKEW_TICKS: u64 = 200_000;
+const MAX_EXITS: usize = 1024;
 fn unix_secs(ticks: u64) -> Option<i64> {
     Some((ticks.checked_sub(WINDOWS_EPOCH)? / 10_000_000) as i64)
 }
@@ -23,6 +27,33 @@ fn identity(pid: u32, at: u64) -> Option<(u64, String)> {
             .to_str()?
             .to_owned(),
     ))
+}
+fn resolve_process_actor(
+    pid: u32,
+    ppid: u32,
+    child_name: &str,
+    ticks: u64,
+    at: i64,
+    create_time: Option<u64>,
+    mut lookup: impl FnMut(u32, u64) -> Option<(u64, String)>,
+) -> (Actor, String) {
+    let live = lookup(pid, ticks.saturating_add(ETW_PROCESS_SKEW_TICKS))
+        .filter(|(_, img)| img.eq_ignore_ascii_case(child_name));
+    let birth = live
+        .as_ref()
+        .map(|(b, _)| *b)
+        .or_else(|| create_time.filter(|b| *b > 0));
+    let parent_cutoff = birth.unwrap_or(ticks);
+    let parent = (ppid != 0).then(|| lookup(ppid, parent_cutoff)).flatten();
+    let actor = Actor {
+        pid,
+        birth,
+        parent_birth: parent.as_ref().map(|(b, _)| *b),
+        image: live.map(|(_, img)| img).unwrap_or_default(),
+        at: Some(at),
+    };
+    let parent_name = parent.map(|(_, name)| name).unwrap_or_default();
+    (actor, parent_name)
 }
 pub(super) fn poll_actor(pid: u32, parent: Option<u32>, start: u64, name: &str) -> Actor {
     let live = identity(pid, u64::MAX).filter(|(b, n)| {
@@ -80,7 +111,7 @@ fn run_key(raw: &str) -> Option<String> {
     Some(format!("{hive}/{sub}"))
 }
 enum Event {
-    Process(u32, u32, String),
+    Process(u32, u32, String, Option<u64>),
     Registry(String, u16, u32),
     Network(u32, String),
     Script(u32),
@@ -136,7 +167,8 @@ impl Sensor {
                     p.try_parse("ImageName"),
                 ) {
                     (Ok(id), Ok(parent), Ok(path)) => {
-                        proc.send(r, Event::Process(id, parent, path))
+                        let create_time = p.try_parse::<u64>("CreateTime").ok().filter(|b| *b > 0);
+                        proc.send(r, Event::Process(id, parent, path, create_time))
                     }
                     _ => proc.gap(),
                 }
@@ -252,24 +284,8 @@ impl Sensor {
             log.emit(json!({"event":"coverage_gap","source":"etw","code":"ETW_COVERAGE_GAP","dropped_or_unparsed":n}))?
         }
         for (ticks, e) in self.rx.try_iter().take(128) {
-            let (pid, ppid) = match &e {
-                Event::Process(p, pp, _) => (*p, *pp),
-                Event::Network(p, _) | Event::Script(p) | Event::Registry(_, _, p) => (*p, 0),
-            };
             let Some(at) = unix_secs(ticks) else { continue };
-            let live = identity(pid, ticks);
-            let parent = live
-                .as_ref()
-                .and_then(|(birth, _)| (ppid != 0).then(|| identity(ppid, *birth)).flatten());
-            let mut actor = Actor {
-                pid,
-                birth: live.as_ref().map(|x| x.0),
-                parent_birth: parent.as_ref().map(|x| x.0),
-                image: live.map(|x| x.1).unwrap_or_default(),
-                at: Some(at),
-            };
-
-            let event = match e {
+            let (actor, event) = match e {
                 Event::Network(..) | Event::Script(..) => {
                     use edr_behavior::chain::{Kind, Observation};
                     let (k, pid, context, technique) = match e {
@@ -282,15 +298,16 @@ impl Sensor {
                         ),
                         _ => unreachable!(),
                     };
+                    let live = identity(pid, ticks);
                     if let Some(s) = service {
                         s.observe(Observation {
                             at,
-                            instance: actor.birth,
+                            instance: live.as_ref().map(|x| x.0),
                             parent_instance: None,
                             kind: k,
                             pid,
                             ppid: 0,
-                            image: actor.image,
+                            image: live.map(|x| x.1).unwrap_or_default(),
                             parent: String::new(),
                             context,
                             source: "etw".into(),
@@ -301,32 +318,48 @@ impl Sensor {
                     }
                     continue;
                 }
-                Event::Process(pid, ppid, path) => {
+                Event::Process(pid, ppid, path, create_time) => {
                     let child_name = path.rsplit(['\\', '/']).next().unwrap_or("").to_owned();
-                    if !actor.image.eq_ignore_ascii_case(&child_name) {
-                        actor.birth = None;
-                        actor.parent_birth = None;
-                    }
-                    log.emit(json!({"event":"process_start","source":"etw","pid":pid,"ppid":ppid,"name":child_name}))?;
-                    BehaviorEvent::ProcessSpawn {
+                    let (actor, parent_name) = resolve_process_actor(
                         pid,
                         ppid,
-                        child_name,
-                        parent_name: parent
-                            .filter(|_| actor.parent_birth.is_some())
-                            .map(|(_, name)| name)
-                            .unwrap_or_default(),
-                        exe_path: path,
-                    }
+                        &child_name,
+                        ticks,
+                        at,
+                        create_time,
+                        identity,
+                    );
+                    log.emit(json!({"event":"process_start","source":"etw","pid":pid,"ppid":ppid,"name":child_name}))?;
+                    (
+                        actor,
+                        BehaviorEvent::ProcessSpawn {
+                            pid,
+                            ppid,
+                            child_name,
+                            parent_name,
+                            exe_path: path,
+                        },
+                    )
                 }
-                Event::Registry(target, id, _) => {
+                Event::Registry(target, id, pid) => {
+                    let live = identity(pid, ticks);
+                    let actor = Actor {
+                        pid,
+                        birth: live.as_ref().map(|x| x.0),
+                        parent_birth: None,
+                        image: live.map(|x| x.1).unwrap_or_default(),
+                        at: Some(at),
+                    };
                     let op = if id == 5 { "set_value" } else { "delete_value" };
                     log.emit(json!({"event":"registry_observed","source":"etw","target":target,"operation":op,"action":"observation_only"}))?;
-                    BehaviorEvent::PersistenceChange {
-                        os: OperatingSystem::Windows,
-                        target,
-                        detail: op.into(),
-                    }
+                    (
+                        actor,
+                        BehaviorEvent::PersistenceChange {
+                            os: OperatingSystem::Windows,
+                            target,
+                            detail: op.into(),
+                        },
+                    )
                 }
             };
             behavior_pid(rules, &event, "etw", log, service, actor)?;
@@ -337,7 +370,7 @@ impl Sensor {
 /// A signalled handle proves an OS termination, unlike disappearance between polls.
 #[derive(Default)]
 pub(super) struct Exits(
-    Vec<(
+    std::collections::VecDeque<(
         winsafe::guard::CloseHandleGuard<winsafe::HPROCESS>,
         u32,
         u64,
@@ -352,11 +385,23 @@ impl Exits {
         name: &str,
         s: &super::service::Service,
     ) {
+        self.track_with_cap(pid, birth, name, s, MAX_EXITS);
+    }
+    fn track_with_cap(
+        &mut self,
+        pid: u32,
+        birth: Option<u64>,
+        name: &str,
+        s: &super::service::Service,
+        cap: usize,
+    ) {
         use winsafe::{HPROCESS, co};
         let Some(birth) = birth else { return };
-        if self.0.len() >= 256 {
-            s.source_gap(1);
+        if self.0.iter().any(|(_, p, b, _)| *p == pid && *b == birth) {
             return;
+        }
+        if self.0.len() >= cap {
+            self.drain(s);
         }
         if let Ok(h) = HPROCESS::OpenProcess(
             co::PROCESS::QUERY_LIMITED_INFORMATION | co::PROCESS::SYNCHRONIZE,
@@ -367,7 +412,11 @@ impl Exits {
             .ok()
             .is_some_and(|v| u64::from(v.0) == birth)
         {
-            self.0.push((h, pid, birth, name.to_owned()));
+            while self.0.len() >= cap {
+                self.0.pop_front();
+                s.source_gap(1);
+            }
+            self.0.push_back((h, pid, birth, name.to_owned()));
         }
     }
     pub(super) fn drain(&mut self, s: &super::service::Service) {
@@ -414,6 +463,155 @@ mod tests {
         let (birth, image) = identity(pid, u64::MAX).unwrap();
         assert!(identity(pid, birth - 1).is_none());
         assert_eq!(identity(pid, birth), Some((birth, image)));
+    }
+    #[test]
+    fn short_lived_child_and_skew_preserve_parent_identity() {
+        let ticks = WINDOWS_EPOCH + 10_000_000 * 1_700_000_000;
+        let at = unix_secs(ticks).unwrap();
+        let parent_birth = ticks - 50_000_000;
+        // Child exited before drain(): live lookup returns None, ETW CreateTime is present.
+        let (actor, parent) = resolve_process_actor(
+            200,
+            100,
+            "powershell.exe",
+            ticks,
+            at,
+            Some(ticks - 10_000),
+            |pid, cutoff| {
+                if pid == 100 && parent_birth <= cutoff {
+                    Some((parent_birth, "winword.exe".into()))
+                } else {
+                    None
+                }
+            },
+        );
+        assert_eq!(actor.birth, Some(ticks - 10_000));
+        assert_eq!(actor.parent_birth, Some(parent_birth));
+        assert_eq!(parent, "winword.exe");
+
+        // Child exited and ETW CreateTime unavailable: parent name/birth still resolved via ticks.
+        let (actor, parent) = resolve_process_actor(
+            200,
+            100,
+            "powershell.exe",
+            ticks,
+            at,
+            None,
+            |pid, cutoff| {
+                if pid == 100 && parent_birth <= cutoff {
+                    Some((parent_birth, "winword.exe".into()))
+                } else {
+                    None
+                }
+            },
+        );
+        assert_eq!(actor.birth, None);
+        assert_eq!(actor.parent_birth, Some(parent_birth));
+        assert_eq!(parent, "winword.exe");
+
+        // Reused PID with different image must be rejected without losing parent lookup.
+        let (actor, parent) = resolve_process_actor(
+            200,
+            100,
+            "powershell.exe",
+            ticks,
+            at,
+            Some(ticks - 5_000),
+            |pid, cutoff| match pid {
+                200 => Some((ticks - 1_000, "notepad.exe".into())),
+                100 if parent_birth <= cutoff => Some((parent_birth, "winword.exe".into())),
+                _ => None,
+            },
+        );
+        assert_eq!(actor.birth, Some(ticks - 5_000));
+        assert_eq!(actor.parent_birth, Some(parent_birth));
+        assert_eq!(parent, "winword.exe");
+
+        // Sub-tick QPC vs SystemTime skew (birth slightly after ticks) still attributes live child.
+        let skewed_birth = ticks + 100_000;
+        let (actor, parent) = resolve_process_actor(
+            200,
+            100,
+            "powershell.exe",
+            ticks,
+            at,
+            None,
+            |pid, cutoff| match pid {
+                200 if skewed_birth <= cutoff => Some((skewed_birth, "powershell.exe".into())),
+                100 if parent_birth <= cutoff => Some((parent_birth, "winword.exe".into())),
+                _ => None,
+            },
+        );
+        assert_eq!(actor.birth, Some(skewed_birth));
+        assert_eq!(actor.parent_birth, Some(parent_birth));
+        assert_eq!(parent, "winword.exe");
+    }
+    #[test]
+    fn exits_reclaims_finished_and_evicts_oldest_when_full() -> Result<()> {
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().canonicalize()?;
+        for name in ["store", "root", "vault"] {
+            std::fs::create_dir(base.join(name))?;
+        }
+        let svc = crate::service::Service::start(
+            &base.join("store"),
+            &base.join("root"),
+            Some(&base.join("vault")),
+            300,
+            true,
+        )?;
+        let spawn_gated = || -> Result<std::process::Child> {
+            Ok(Command::new("cmd.exe")
+                .args(["/C", "set /p _="])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?)
+        };
+        let pid = std::process::id();
+        let (birth, image) = identity(pid, u64::MAX).unwrap();
+        let mut child = spawn_gated()?;
+        let child_pid = child.id();
+        let (child_birth, child_img) = identity(child_pid, u64::MAX).unwrap();
+        let mut exits = Exits::default();
+        exits.track_with_cap(child_pid, Some(child_birth), &child_img, &svc, 1);
+        // Duplicate registration is a no-op.
+        exits.track_with_cap(child_pid, Some(child_birth), &child_img, &svc, 1);
+        assert_eq!(exits.0.len(), 1);
+        drop(child.stdin.take());
+        let _ = child.wait()?;
+        // Tracking a new live process when cap=1 drains the exited child first (no eviction gap).
+        let before = svc
+            .sensor_counter()
+            .unwrap()
+            .load(std::sync::atomic::Ordering::Relaxed);
+        exits.track_with_cap(pid, Some(birth), &image, &svc, 1);
+        assert_eq!(exits.0.len(), 1);
+        assert_eq!(exits.0[0].1, pid);
+        assert_eq!(
+            svc.sensor_counter()
+                .unwrap()
+                .load(std::sync::atomic::Ordering::Relaxed),
+            before
+        );
+        // When a live process fills cap=1, tracking another live process evicts the oldest
+        // (recording one gap) instead of permanently refusing new processes.
+        let mut live_child = spawn_gated()?;
+        let live_pid = live_child.id();
+        let (live_birth, live_img) = identity(live_pid, u64::MAX).unwrap();
+        exits.track_with_cap(live_pid, Some(live_birth), &live_img, &svc, 1);
+        assert_eq!(exits.0.len(), 1);
+        assert_eq!(exits.0[0].1, live_pid);
+        assert_eq!(
+            svc.sensor_counter()
+                .unwrap()
+                .load(std::sync::atomic::Ordering::Relaxed),
+            before + 1
+        );
+        drop(live_child.stdin.take());
+        let _ = live_child.wait()?;
+        Ok(())
     }
     #[test]
     fn run_paths_are_exact() {

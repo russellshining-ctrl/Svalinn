@@ -104,10 +104,12 @@ impl Lab {
                 "SandboxViolation"
             );
             // Validate existing roots too, after pinning them against replacement.
-            edr_approval::private_directory(
-                &std::env::temp_dir().join(path.file_name().ok_or_else(violation)?),
-            )
-            .map_err(|e| anyhow::anyhow!("SandboxViolation: directory ACL: {e}"))?;
+            if !fresh {
+                edr_approval::private_directory(
+                    &std::env::temp_dir().join(path.file_name().ok_or_else(violation)?),
+                )
+                .map_err(|e| anyhow::anyhow!("SandboxViolation: directory ACL: {e}"))?;
+            }
             f
         };
         #[cfg(unix)]
@@ -142,9 +144,12 @@ impl Lab {
         // Windows PowerShell 5.1's DirectoryInfo needs the ordinary temp path;
         // physical() above has already resolved and restricted its parent.
         let ordinary = std::env::temp_dir().join(stage.file_name().ok_or_else(violation)?);
-        edr_approval::private_directory(&ordinary)?;
+        if let Err(error) = edr_approval::private_directory(&ordinary) {
+            let _ = fs::remove_dir(&stage); // empty, never recursive
+            return Err(error.into());
+        }
         if let Err(error) = winsafe::MoveFile(src, dst) {
-            fs::remove_dir(&stage)?; // empty, never recursive
+            let _ = fs::remove_dir(&stage); // empty, never recursive
             bail!("SandboxViolation: private lab publication failed: {error}");
         }
         Ok(())

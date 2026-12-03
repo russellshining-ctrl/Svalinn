@@ -467,3 +467,84 @@ fn network_slot_rejects_overlap_without_approving_then_reaps_finished_worker() -
     assert!(h.network_thread.lock().unwrap().is_some());
     Ok(())
 }
+
+#[test]
+fn confirm_host_action_clears_slot_on_approve_failure_and_reports_network_busy() -> Result<()> {
+    let (_tmp, svc) = fixture(300, true)?;
+    let h = &svc.host;
+    let net = &h.forensics.as_ref().unwrap().net;
+    net.lock().unwrap().enable_fixture();
+
+    // Holding f.net lock returns NetworkBusy (not IpcUnavailable) on proposal creation.
+    let guard = net.lock().unwrap();
+    assert_eq!(
+        h.handle(&Command::IsolateHostNetwork {
+            auto_rollback_secs: 300,
+        }),
+        Err(Code::NetworkBusy)
+    );
+    drop(guard);
+
+    // A proposal whose binding drifts fails inside store.approve() after spawning the worker;
+    // the worker must be joined and the slot cleared immediately.
+    let stale = ActionProposal::new(
+        ActionType::IsolateHostNetwork,
+        "isolate:300".into(),
+        "0".repeat(64),
+        "HOST_ISOLATION".into(),
+        "Stale binding fixture.".into(),
+        true,
+    )?;
+    let stale_id = h.store.create(stale)?.proposal.proposal_id;
+    h.active
+        .lock()
+        .unwrap()
+        .insert(stale_id, h.store.get(stale_id)?.proposal.expires_at);
+    assert_eq!(
+        h.handle(&Command::ConfirmHostAction {
+            proposal_id: stale_id
+        }),
+        Err(Code::TargetDrift)
+    );
+    assert!(h.network_thread.lock().unwrap().is_none());
+    assert!(!h.active.lock().unwrap().contains_key(&stale_id));
+    Ok(())
+}
+
+#[test]
+fn expire_due_only_verifies_due_proposals() -> Result<()> {
+    let (_tmp, mut svc) = fixture(2, false)?;
+    svc.stop.take().unwrap().send(()).unwrap();
+    svc.thread.take().unwrap().join().unwrap();
+    let h = &svc.host;
+    let due_id = svc.propose(&h.root.join("due"), &"a".repeat(64))?;
+    let due_at = h.active.lock().unwrap()[&due_id];
+    let later = ActionProposal::new(
+        ActionType::QuarantineFile,
+        h.root.join("later").to_str().unwrap().into(),
+        "b".repeat(64),
+        "FILE_DETECTION".into(),
+        "Later expiry fixture.".into(),
+        true,
+    )?;
+    let later_id = h.store.create(later)?.proposal.proposal_id;
+    let later_at = h.store.get(later_id)?.proposal.expires_at;
+    h.active.lock().unwrap().insert(later_id, later_at);
+    assert!(later_at > due_at);
+
+    // Hide the non-due proposal stream: expiring due_id must not read later_id.
+    let later_ledger = h.ledger.join(format!("{later_id}.jsonl"));
+    let saved = later_ledger.with_extension("held");
+    fs::rename(&later_ledger, &saved)?;
+    if let Ok(wait) = (due_at - chrono::Utc::now()).to_std() {
+        thread::sleep(wait);
+    }
+    h.expire_due(due_at)?;
+    assert!(!h.active.lock().unwrap().contains_key(&due_id));
+    assert!(h.active.lock().unwrap().contains_key(&later_id));
+    fs::rename(saved, &later_ledger)?;
+    assert_eq!(h.store.get(due_id)?.status, ProposalStatus::Expired);
+    assert_eq!(h.store.get(later_id)?.status, ProposalStatus::Pending);
+    h.store.verify_ledger()?;
+    Ok(())
+}

@@ -215,6 +215,9 @@ impl Host {
     pub(super) fn has_vault(&self) -> bool {
         self.vault.is_some()
     }
+    pub(super) fn verify_ledger(&self) -> Result<()> {
+        Ok(self.store.verify_ledger()?)
+    }
     pub(super) fn drill_all(&self) -> Result<(u32, u32)> {
         let v = self.vault.as_ref().context("no quarantine vault")?;
         let f = self
@@ -372,7 +375,11 @@ impl Host {
                 } else {
                     None
                 };
-                let n = f.net.try_lock().map_err(|_| Code::IpcUnavailable)?;
+                let n = match f.net.try_lock() {
+                    Ok(n) => n,
+                    Err(std::sync::TryLockError::WouldBlock) => return Err(Code::NetworkBusy),
+                    Err(_) => return Err(Code::InternalError),
+                };
                 let target = n.target(secs).map_err(|_| Code::InvalidProposalState)?;
                 let (action, reason, msg) = if let Some(s) = secs {
                     (
@@ -414,7 +421,11 @@ impl Host {
                 }
                 let s = self.store.get(*id).map_err(map)?;
                 let p = s.proposal;
-                let n = f.net.try_lock().map_err(|_| Code::IpcUnavailable)?;
+                let n = match f.net.try_lock() {
+                    Ok(n) => n,
+                    Err(std::sync::TryLockError::WouldBlock) => return Err(Code::NetworkBusy),
+                    Err(_) => return Err(Code::InternalError),
+                };
                 let secs = match p.action_type {
                     ActionType::IsolateHostNetwork => Some(
                         p.target
@@ -437,35 +448,38 @@ impl Host {
                 let (go, approved) = mpsc::channel::<()>();
                 let h = self.clone();
                 let id = *id;
-                *worker = Some(
-                    thread::Builder::new()
-                        .name("approved-network-change".into())
-                        .spawn(move || {
-                            if approved.recv().is_err() {
-                                return;
-                            }
-                            let result = (|| -> Result<()> {
-                                let f = h.forensics.as_ref().context("no forensics")?;
-                                let mut n =
-                                    f.net.lock().map_err(|_| anyhow::anyhow!("network lock"))?;
-                                let claim = h
-                                    .store
-                                    .begin_execution(id, &n.binding(&p.target))
-                                    .map_err(|e| h.decision_error(id, e))?;
-                                let outcome = n.execute(&p.target, id);
-                                claim.finish(outcome.is_ok())?;
-                                h.forget(id)?;
-                                outcome
-                            })();
-                            if let Err(e) = result {
-                                eprintln!("host action {id}: {e}")
-                            }
-                        })
-                        .map_err(|_| Code::InternalError)?,
-                );
-                self.store
-                    .approve(id, &binding)
-                    .map_err(|e| self.decision_error(id, e))?;
+                let handle = thread::Builder::new()
+                    .name("approved-network-change".into())
+                    .spawn(move || {
+                        if approved.recv().is_err() {
+                            return;
+                        }
+                        let result = (|| -> Result<()> {
+                            let f = h.forensics.as_ref().context("no forensics")?;
+                            let mut n =
+                                f.net.lock().map_err(|_| anyhow::anyhow!("network lock"))?;
+                            let claim = h
+                                .store
+                                .begin_execution(id, &n.binding(&p.target))
+                                .map_err(|e| h.decision_error(id, e))?;
+                            let outcome = n.execute(&p.target, id);
+                            claim.finish(outcome.is_ok())?;
+                            h.forget(id)?;
+                            outcome
+                        })();
+                        if let Err(e) = result {
+                            eprintln!("host action {id}: {e}")
+                        }
+                    })
+                    .map_err(|_| Code::InternalError)?;
+                if let Err(e) = self.store.approve(id, &binding) {
+                    drop(go);
+                    if handle.join().is_err() {
+                        eprintln!("maintenance worker panicked during rollback");
+                    }
+                    return Err(self.decision_error(id, e));
+                }
+                *worker = Some(handle);
                 go.send(()).map_err(|_| Code::InternalError)?;
                 Ok(Reply::HostActionAccepted { proposal_id: id })
             }
@@ -587,13 +601,25 @@ impl Host {
     fn expire_due(&self, now: chrono::DateTime<chrono::Utc>) -> edr_ipc::Result<()> {
         // A producer may be persisting a new proposal while holding the index.
         // Defer to the next tick rather than waiting behind that disk operation.
-        let due = match self.active.try_lock() {
-            Ok(index) => index.values().any(|expires| *expires <= now),
+        let mut active = match self.active.try_lock() {
+            Ok(index) => index,
             Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
             Err(_) => return Err(Code::IpcUnavailable),
         };
-        if due {
-            self.list(0)?;
+        let due: Vec<Uuid> = active
+            .iter()
+            .filter_map(|(id, expires)| (*expires <= now).then_some(*id))
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        for s in self.store.get_many(due).map_err(map)? {
+            let id = s.proposal.proposal_id;
+            if !matches!(s.status, ProposalStatus::Pending | ProposalStatus::Approved)
+                || s.execution_started
+            {
+                active.remove(&id);
+            }
         }
         Ok(())
     }

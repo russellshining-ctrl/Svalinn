@@ -176,6 +176,7 @@ pub(super) fn consume(host: Weak<Host>, rx: mpsc::Receiver<Option<Observation>>)
     let mut seen = std::collections::HashSet::new();
     let mut cleaned = None;
     let mut drill: Option<Instant> = None;
+    let mut ledger_checked = Instant::now();
     loop {
         let e = rx.recv_timeout(Duration::from_secs(1));
         if matches!(e, Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected)) {
@@ -200,6 +201,11 @@ pub(super) fn consume(host: Weak<Host>, rx: mpsc::Receiver<Option<Observation>>)
                 eprintln!("restore drill dispatch: {e}");
             }
             drill = Some(Instant::now())
+        } else if !h.has_vault() && ledger_checked.elapsed() >= Duration::from_secs(86400) {
+            if let Err(e) = h.verify_ledger() {
+                eprintln!("approval ledger verification: {e}");
+            }
+            ledger_checked = Instant::now();
         }
         if let Ok(Some(e)) = e {
             let stored = f.db.lock().ok().and_then(|mut db| db.append(&e, now).ok());

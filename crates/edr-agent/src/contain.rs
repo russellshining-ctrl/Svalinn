@@ -144,7 +144,13 @@ fn platform_available() -> bool {
     {
         return false;
     }
-    native("probe", Uuid::new_v4(), 0).is_ok()
+    match native("probe", Uuid::new_v4(), 0) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("host isolation probe unavailable: {e:#}");
+            false
+        }
+    }
 }
 #[cfg(any(test, not(any(windows, target_os = "linux", target_os = "macos"))))]
 fn native(_: &str, _: Uuid, _: i64) -> Result<()> {
@@ -224,13 +230,19 @@ fn run_helper(
                                 biased;
                                 s = &mut wait => break s,
                                 n = pipe.read(&mut buf), if !eof => {
-                                    let n = n?;
-                                    eof = n == 0;
-                                    prefix.extend_from_slice(&buf[..n.min(CAP-prefix.len())]);
+                                    match n {
+                                        Ok(0) | Err(_) => eof = true,
+                                        Ok(n) => {
+                                            prefix.extend_from_slice(&buf[..n.min(CAP-prefix.len())]);
+                                        }
+                                    }
                                 }
                             }
                         }
                     };
+                    if matches!(status, Ok(Ok(s)) if s.success()) {
+                        return Ok(());
+                    }
                     if status.is_err() {
                         let _ = child.start_kill();
                         let _ = timeout(Duration::from_secs(1), child.wait()).await;
@@ -239,17 +251,16 @@ fn run_helper(
                     // holding stderr open cannot extend the operation indefinitely.
                     let _ = timeout(Duration::from_millis(250), async {
                         while !eof && prefix.len() < CAP {
-                            let n = pipe.read(&mut buf).await?;
-                            eof = n == 0;
-                            prefix.extend_from_slice(&buf[..n.min(CAP - prefix.len())]);
+                            match pipe.read(&mut buf).await {
+                                Ok(0) | Err(_) => eof = true,
+                                Ok(n) => {
+                                    prefix.extend_from_slice(&buf[..n.min(CAP - prefix.len())]);
+                                }
+                            }
                         }
-                        Ok::<(), std::io::Error>(())
                     })
-                    .await
-                    .ok()
-                    .transpose()?;
+                    .await;
                     let reason = match status {
-                        Ok(Ok(s)) if s.success() => return Ok(()),
                         Ok(Ok(s)) => s.to_string(),
                         Ok(Err(e)) => format!("wait: {e}"),
                         Err(_) => "timed out".to_owned(),
