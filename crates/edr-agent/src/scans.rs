@@ -6,7 +6,7 @@ use std::{
     env,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -47,6 +47,7 @@ impl Manager {
             scanned_count: 0,
             findings_count: 0,
             skipped_count: 0,
+            total_count: None,
             current_path_hint: String::new(),
         };
         let t = CancellationToken::default();
@@ -152,6 +153,58 @@ fn skip(e: &mut Event, reason: &str) {
         )
     }
 }
+const PRECOUNT_BUDGET: Duration = Duration::from_millis(1200);
+const PRECOUNT_ENTRY_CAP: u64 = 100_000;
+
+fn count_candidates(
+    targets: &[PathBuf],
+    excluded: &[PathBuf],
+    token: &CancellationToken,
+) -> Option<u64> {
+    let deadline = Instant::now() + PRECOUNT_BUDGET;
+    let mut visited = 0u64;
+    let mut files = 0u64;
+    for root in targets {
+        if token.cancelled() || Instant::now() >= deadline {
+            return None;
+        }
+        let Ok(root) = safe_root(root) else {
+            continue;
+        };
+        let mut entries = WalkDir::new(root)
+            .follow_links(false)
+            .follow_root_links(false)
+            .same_file_system(true)
+            .into_iter();
+        while let Some(entry) = entries.next() {
+            visited += 1;
+            if visited.is_multiple_of(256)
+                && (token.cancelled() || Instant::now() >= deadline || visited > PRECOUNT_ENTRY_CAP)
+            {
+                return None;
+            }
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let p = entry.path();
+            let metadata = vault::plain(p);
+            if excluded.iter().any(|x| p.starts_with(x)) || metadata.is_err() {
+                if entry.file_type().is_dir() {
+                    entries.skip_current_dir();
+                }
+                continue;
+            }
+            let Ok(m) = metadata else {
+                continue;
+            };
+            if m.is_file() && m.len() <= edr_scanner::MAX_FILE_BYTES {
+                files += 1;
+            }
+        }
+    }
+    Some(files)
+}
+
 impl Job {
     pub fn run(
         &self,
@@ -169,6 +222,8 @@ impl Job {
         )?;
         let targets = roots(&self.scope, &self.paths);
         ensure!(!targets.is_empty(), "no disks");
+        e.total_count = count_candidates(&targets, excluded, &self.token);
+        manager.publish(e);
         for root in targets {
             if self.token.cancelled() {
                 break;
@@ -225,6 +280,11 @@ impl Job {
                 match result {
                     Ok(h) => {
                         e.scanned_count += 1;
+                        if let Some(total) = e.total_count.as_mut()
+                            && e.scanned_count > *total
+                        {
+                            *total = e.scanned_count;
+                        }
                         if let Some(hit) = h.first() {
                             propose(
                                 p,

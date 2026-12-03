@@ -13,6 +13,34 @@ DESKTOP_ID = "c05294ba-a07b-4ef5-94b8-48cbe5b7c402"
 from scan_strings import SCAN
 
 
+def scan_progress(report):
+    """Return (fraction_or_None, percent_text, tone) for the scan progress bar."""
+    if not report:
+        return 0.0, "0%", "idle"
+    state = report.get("state")
+    scanned = max(0, int(report.get("scanned_count") or 0))
+    skipped = max(0, int(report.get("skipped_count") or 0))
+    raw_total = report.get("total_count")
+    total = int(raw_total) if raw_total is not None and int(raw_total) > 0 else None
+
+    if state == "Complete":
+        return 1.0, "100%", ("warn" if skipped else "accent")
+    if state == "Running":
+        if total:
+            ratio = min(0.99, scanned / total)
+            pct = min(99, int(round(scanned * 100 / total)))
+            return ratio, f"{pct}%", "accent"
+        return None, "…", "accent"
+    if state in ("Cancelled", "Failed"):
+        tone = "decision" if state == "Failed" else "warn"
+        if total:
+            ratio = min(1.0, scanned / total)
+            pct = min(100, int(round(scanned * 100 / total)))
+            return ratio, f"{pct}%", tone
+        return 0.0, "—", tone
+    return 0.0, "—", "idle"
+
+
 class ScanPage:
     def __init__(self, app):
         self.app = app
@@ -45,9 +73,9 @@ class ScanPage:
         label(f, "title", "Title.TLabel")
         info = label(f, "info", "Muted.TLabel")
         controls = ttk.Frame(f)
-        controls.pack(fill="x", pady=(4, 6))
-        manual = ttk.Frame(controls, padding=(12, 8), style="Card.TFrame")
-        daily = ttk.Frame(controls, padding=(12, 8), style="Card.TFrame")
+        controls.pack(fill="x", pady=(4, 8))
+        manual = ttk.Frame(controls, padding=(14, 9), style="Card.TFrame")
+        daily = ttk.Frame(controls, padding=(14, 9), style="Card.TFrame")
         manual.grid(row=0, column=0, sticky="nsew")
         daily.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
         controls.columnconfigure(0, weight=1)
@@ -57,14 +85,14 @@ class ScanPage:
         for i, key in enumerate(MODES):
             radio = ttk.Radiobutton(choices, value=key, variable=self.mode, command=self.render,
                                     style="Scope.TRadiobutton")
-            radio.grid(row=i//2, column=i%2, sticky="w", padx=(0, 8))
+            radio.grid(row=i//2, column=i%2, sticky="w", padx=(0, 10))
             self.labels.append((radio, key))
         self.location = ttk.Label(manual, style="Card.TLabel")
-        self.location.pack(anchor="w", pady=(2, 5))
+        self.location.pack(anchor="w", pady=(3, 6))
         line = ttk.Frame(manual, style="CardInner.TFrame")
         line.pack(fill="x")
-        self.pick = button(line, "choose", self.choose)
         self.start = button(line, "start", self.launch, "Accent.TButton")
+        self.pick = button(line, "choose", self.choose)
         self.stop = button(line, "stop", self.cancel)
 
         label(daily, "schedule", "Section.TLabel")
@@ -82,8 +110,8 @@ class ScanPage:
         self.day_hint.pack(side="left", padx=(6, 0))
         self.labels.append((self.day_hint, "monday"))
         self.policy_button = ttk.Checkbutton(daily, variable=self.delay, style="Card.TCheckbutton")
-        self.policy_button.pack(anchor="w", pady=(0, 4))
-        ttk.Label(row, text="UTC", style="CardInk.TLabel").pack(side="left", padx=(0, 6))
+        self.policy_button.pack(anchor="w", pady=(0, 5))
+        ttk.Label(row, text="UTC", style="CardInk.TLabel").pack(side="left", padx=(0, 8))
         ttk.Entry(row, textvariable=self.clock, width=7).pack(side="left", padx=(0, 8))
         actions = ttk.Frame(daily, style="CardInner.TFrame")
         actions.pack(fill="x", pady=(0, 4))
@@ -101,17 +129,17 @@ class ScanPage:
                 for i,(radio,_) in enumerate([(w,k) for w,k in self.labels if k in MODES]):
                     cols=1 if compact else 2
                     radio.grid_configure(row=i//cols,column=i%cols)
-                for b in (self.pick,self.start,self.stop):
+                for b in (self.start,self.pick,self.stop):
                     if b.winfo_manager()=="pack":
                         b.pack_forget()
                     elif b.winfo_manager()=="grid":
                         b.grid_forget()
                 if compact:
-                    self.pick.grid(row=0,column=0,sticky="w",pady=(0,4))
-                    self.start.grid(row=1,column=0,sticky="w",padx=(0,6))
-                    self.stop.grid(row=1,column=1,sticky="w")
+                    self.start.grid(row=0,column=0,sticky="w",padx=(0,6),pady=(0,4))
+                    self.stop.grid(row=0,column=1,sticky="w",pady=(0,4))
+                    self.pick.grid(row=1,column=0,sticky="w")
                 else:
-                    for b in (self.pick,self.start,self.stop):
+                    for b in (self.start,self.pick,self.stop):
                         b.pack(side="left",padx=(0,6))
             daily.grid(row=0 if side else 1, column=1 if side else 0,
                        padx=(10 if side else 0, 0), pady=(0 if side else 8, 0))
@@ -122,26 +150,39 @@ class ScanPage:
         controls.bind("<Configure>", arrange)
         for card, widget in ((manual, self.location), (daily, self.schedule_label)):
             card.bind("<Configure>", lambda e, w=widget: w.configure(wraplength=max(160, e.width-32)))
-        results = ttk.Frame(f, padding=(12, 8), style="Card.TFrame")
+        results = ttk.Frame(f, padding=(14, 9), style="Card.TFrame")
         results.pack(fill="both", expand=True)
         res_head = ttk.Frame(results, style="CardInner.TFrame")
-        res_head.pack(fill="x", pady=(0, 2))
+        res_head.pack(fill="x", pady=(0, 3))
         res_title = ttk.Label(res_head, style="Section.TLabel", justify="left")
         res_title.pack(side="left", anchor="w")
         self.labels.append((res_title, "result"))
         self.review = ttk.Button(res_head, command=app.open_inbox)
         self.review.pack(side="right")
         self.status = ttk.Label(results, style="Card.TLabel", wraplength=680)
-        self.status.pack(anchor="w", pady=(0, 4))
+        self.status.pack(anchor="w", pady=(0, 5))
+        prog_row = ttk.Frame(results, style="CardInner.TFrame")
+        prog_row.pack(fill="x", pady=(0, 6))
+        p = app.theme
+        self._prog_frac = 0.0
+        self._prog_tone = "idle"
+        self._pulse_pos = 0.0
+        self._pulse_job = None
+        self.progress_bar = tk.Canvas(prog_row, height=8, highlightthickness=0, bd=0,
+                                      background=p["paper"])
+        self.progress_bar.pack(side="left", fill="x", expand=True, pady=2)
+        self.progress_bar.bind("<Configure>", lambda _: self._draw_progress())
+        self.progress_pct = ttk.Label(prog_row, text="0%", width=5, anchor="e",
+                                      style="Card.TLabel", font=app.heading_font)
+        self.progress_pct.pack(side="right", padx=(10, 0))
+        ttk.Separator(results, orient="horizontal").pack(fill="x", pady=(0, 5))
         box = ttk.Frame(results, style="CardInner.TFrame")
         box.pack(fill="both", expand=True)
-        p = app.theme
-        self.details = tk.Text(box, height=3, width=20, state="disabled", wrap="char",
-                               background=p["surface_alt"], foreground=p["ink"],
+        self.details = tk.Text(box, height=2, width=20, state="disabled", wrap="char",
+                               background=p["paper"], foreground=p["ink"],
                                selectbackground=p["accent_bg"], selectforeground="#ffffff",
                                font="TkFixedFont", relief="flat", bd=0,
-                               highlightthickness=1, highlightbackground=p["line"],
-                               padx=8, pady=6)
+                               highlightthickness=0, padx=2, pady=2)
         scroll = ttk.Scrollbar(box, command=self.details.yview)
         self.details.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -150,11 +191,62 @@ class ScanPage:
         app.root.after(500, self.poll)
         self.render()
 
+    def _draw_progress(self):
+        c = self.progress_bar
+        p = self.app.theme
+        c.configure(background=p["paper"])
+        c.delete("all")
+        w = c.winfo_width() if c.winfo_width() > 1 else 240
+        h = c.winfo_height() if c.winfo_height() > 1 else 8
+        bar_h = min(6, h)
+        y0 = (h - bar_h) / 2
+        y1 = y0 + bar_h
+        c.create_rectangle(0, y0, w, y1, fill=p["chart_track"], outline="")
+        fill = (p["accent"] if self._prog_tone == "accent"
+                else p["warn"] if self._prog_tone == "warn"
+                else p["decision"] if self._prog_tone == "decision"
+                else p["line_strong"])
+        if self._prog_frac is None:
+            seg = max(28, w * 0.28)
+            x0 = (w + seg) * self._pulse_pos - seg
+            x1 = x0 + seg
+            cx0, cx1 = max(0, x0), min(w, x1)
+            if cx1 > cx0:
+                c.create_rectangle(cx0, y0, cx1, y1, fill=fill, outline="")
+        elif self._prog_frac > 0:
+            fw = max(4, w * min(1.0, self._prog_frac))
+            c.create_rectangle(0, y0, fw, y1, fill=fill, outline="")
+
+    def _step_pulse(self):
+        self._pulse_job = None
+        if self._prog_frac is not None:
+            return
+        self._pulse_pos = (self._pulse_pos + 0.04) % 1.0
+        self._draw_progress()
+        self._pulse_job = self.frame.after(60, self._step_pulse)
+
+    def _set_progress(self, report):
+        frac, pct_text, tone = scan_progress(report)
+        self._prog_frac, self._prog_tone = frac, tone
+        p = self.app.theme
+        fg = (p["accent"] if tone == "accent"
+              else p["warn"] if tone == "warn"
+              else p["decision"] if tone == "decision"
+              else p["muted"])
+        self.progress_pct.configure(text=pct_text, foreground=fg)
+        if frac is None:
+            if self._pulse_job is None:
+                self._pulse_job = self.frame.after(60, self._step_pulse)
+        elif self._pulse_job is not None:
+            self.frame.after_cancel(self._pulse_job)
+            self._pulse_job = None
+        self._draw_progress()
+
     def apply_theme(self):
         p = self.app.theme
-        self.details.configure(background=p["surface_alt"], foreground=p["ink"],
-                               selectbackground=p["accent_bg"], selectforeground="#ffffff",
-                               highlightbackground=p["line"])
+        self.details.configure(background=p["paper"], foreground=p["ink"],
+                               selectbackground=p["accent_bg"], selectforeground="#ffffff")
+        self._draw_progress()
         self.render()
 
     def choose(self):
@@ -235,7 +327,8 @@ class ScanPage:
             self.render()
         if self.app.book.select()==str(self.frame) and not self.reading and not self.pending:
             self.issue()
-        self.app.root.after(900,self.poll)
+        active = bool(self.report and self.report.get("state") == "Running")
+        self.app.root.after(250 if active else 900, self.poll)
 
     def render(self):
         t,m,r=SCAN[self.app.lang],self.mode.get(),self.report
@@ -277,9 +370,13 @@ class ScanPage:
         msg=t["no_result"] if self.report_checked else "—"
         if r:
             state="partial" if r["state"]=="Complete" and r["skipped_count"] else states[r["state"]]
-            msg=t[state]+"   ·   "+"   ·   ".join(f"{t[k]}: {r[n]}" for k,n in (("scanned","scanned_count"),("flagged","findings_count"),("skipped","skipped_count")))
+            total = r.get("total_count")
+            scanned_val = f"{r['scanned_count']}/{total}" if total else str(r["scanned_count"])
+            metrics = (f"{t['scanned']}: {scanned_val}", f"{t['flagged']}: {r['findings_count']}", f"{t['skipped']}: {r['skipped_count']}")
+            msg=t[state]+"   ·   "+"   ·   ".join(metrics)
         p = self.app.theme
         self.status.configure(text=msg+(" · "+self.error if self.error else ""),foreground=p["warn"] if self.error else p["ink"])
+        self._set_progress(r)
         details=literal(r["current_path_hint"]) if r else ""
         if details!=self.last_text:
             self.details.configure(state="normal")

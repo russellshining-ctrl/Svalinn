@@ -3,6 +3,7 @@ mod contain;
 #[cfg(windows)]
 mod etw;
 mod forensics;
+mod intel;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod posix_sensor;
 mod scan_path;
@@ -90,6 +91,7 @@ enum Cmd {
     /// Read one bounded scan-control JSON command from stdin; never perform the scan here.
     ScanControl {},
     ForensicsControl {},
+    IntelControl {},
     Approve {
         id: uuid::Uuid,
     },
@@ -221,6 +223,15 @@ fn run() -> Result<()> {
             ensure!(b.len() <= 65536, "LIMIT: forensics");
             let c: edr_ipc::Command = serde_json::from_slice(&b)?;
             ensure!(c.is_forensics(), "not a forensics command");
+            log.emit(service::client(&cli.store, c)?)?;
+        }
+        Cmd::IntelControl {} => {
+            use std::io::Read;
+            let mut b = vec![];
+            std::io::stdin().lock().take(65537).read_to_end(&mut b)?;
+            ensure!(b.len() <= 65536, "LIMIT: intel");
+            let c: edr_ipc::Command = serde_json::from_slice(&b)?;
+            ensure!(c.is_intel(), "not an intel command");
             log.emit(service::client(&cli.store, c)?)?;
         }
         Cmd::ScanControl {} => {

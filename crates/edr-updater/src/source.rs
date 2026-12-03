@@ -21,9 +21,14 @@ impl Feed {
         ensure!(root.is_dir(), "FORMAT: fixture directory");
         Ok(Self(Kind::Directory(root)))
     }
-    /// Resolve a staging tag of the configured Svalinn repository, never a caller-supplied API host.
+    /// Resolve a staging tag (or "latest") of the configured Svalinn repository, never a caller-supplied API host.
     pub fn github_staging(tag: &str) -> Result<Self> {
-        Ok(Self(Kind::Github(github::Release::resolve(tag)?)))
+        let release = if tag == "latest" {
+            github::Release::resolve_latest()?
+        } else {
+            github::Release::resolve(tag)?
+        };
+        Ok(Self(Kind::Github(release)))
     }
     pub(crate) fn bind_sequence(&self, sequence: u64) -> Result<()> {
         if let Kind::Github(release) = &self.0 {

@@ -157,6 +157,31 @@ class Contract(unittest.TestCase):
         self.assertEqual(sum(b[1] for b in buckets), 4)
         self.assertEqual(sum(b[2] for b in buckets), 2)
 
+    def test_scan_progress_states(self):
+        from scan_page import scan_progress
+        self.assertEqual(scan_progress(None), (0.0, "0%", "idle"))
+        self.assertEqual(scan_progress({"state": "Running", "scanned_count": 32, "skipped_count": 0, "total_count": 100}), (0.32, "32%", "accent"))
+        self.assertEqual(scan_progress({"state": "Running", "scanned_count": 100, "skipped_count": 0, "total_count": 100}), (0.99, "99%", "accent"))
+        self.assertEqual(scan_progress({"state": "Running", "scanned_count": 12, "skipped_count": 0}), (None, "…", "accent"))
+        self.assertEqual(scan_progress({"state": "Complete", "scanned_count": 10, "skipped_count": 0, "total_count": 10}), (1.0, "100%", "accent"))
+        self.assertEqual(scan_progress({"state": "Complete", "scanned_count": 9, "skipped_count": 1, "total_count": 10}), (1.0, "100%", "warn"))
+        self.assertEqual(scan_progress({"state": "Cancelled", "scanned_count": 25, "skipped_count": 0, "total_count": 100}), (0.25, "25%", "warn"))
+        self.assertEqual(scan_progress({"state": "Failed", "scanned_count": 10, "skipped_count": 0, "total_count": 50}), (0.2, "20%", "decision"))
+
+    def test_intel_catalog_and_bridge(self):
+        from intel_strings import INTEL, KEYS
+        self.assertEqual(set(INTEL), set(CAT))
+        for lang, row in INTEL.items():
+            self.assertEqual(set(row), set(KEYS), lang)
+            for v in row.values():
+                self.assertTrue(v.strip(), lang)
+        proc = subprocess.CompletedProcess([], 0, b'{"code":"INTEL_STATUS","sequence":42}', b"")
+        with patch("bridge.subprocess.run", return_value=proc):
+            res = self.agent.intel("GetIntelStatus")
+            self.assertEqual(res["sequence"], 42)
+        with self.assertRaises(ValueError):
+            self.agent.intel("UnknownMethod")
+
 
 if __name__ == "__main__":
     unittest.main()

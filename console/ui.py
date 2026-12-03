@@ -7,6 +7,7 @@ from tkinter import ttk
 
 from console_theme import apply_window_chrome, install, masthead, refresh_masthead
 from forensics_page import ForensicsPage
+from intel_page import IntelPage
 from scan_page import ScanPage
 from dashboard import Dashboard
 from bridge import Problem
@@ -42,13 +43,15 @@ class Inbox:
         self.system_family = tkfont.nametofont("TkDefaultFont", root=root).actual("family")
         self.families = {f.casefold(): f for f in tkfont.families(root)}
         base = tkfont.nametofont("TkDefaultFont", root=root)
-        self.body_font, self.title_font, self.sub_font, self.brand_font, self.heading_font = [
-            base.copy() for _ in range(5)
-        ]
-        self.title_font.configure(size=20, weight="bold")
-        self.sub_font.configure(size=12, weight="bold")
+        (self.body_font, self.title_font, self.sub_font, self.brand_font,
+         self.heading_font, self.small_font, self.kpi_font) = [base.copy() for _ in range(7)]
+        self.title_font.configure(size=18, weight="bold")
+        self.kpi_font.configure(size=20, weight="bold")
+        self.sub_font.configure(size=11, weight="bold")
         self.brand_font.configure(size=10, weight="bold")
         self.heading_font.configure(weight="bold")
+        base_size = abs(int(base.actual("size"))) or 9
+        self.small_font.configure(size=max(8, base_size - 1))
         self.apply_language_font()
         install(self.st, self)
         top = masthead(root, self, on_toggle_theme=self.toggle_theme)
@@ -73,7 +76,7 @@ class Inbox:
                                   values=tuple(self.language_ids))
         self.combo.pack(side="left")
         self.status = ttk.Label(page, wraplength=650, style="Muted.TLabel")
-        self.status.grid(row=2, columnspan=2, sticky="w", pady=(4, 12))
+        self.status.grid(row=2, columnspan=2, sticky="w", pady=(3, 10))
         body = ttk.Frame(page)
         body.grid(row=3, columnspan=2, sticky="nsew")
         body.columnconfigure(1, weight=1)
@@ -81,7 +84,7 @@ class Inbox:
         left = ttk.Frame(body, padding=1, style="Card.TFrame")
         left.grid(row=0, column=0, sticky="ns")
         self.tree = ttk.Treeview(left, columns=("item",), show="headings", selectmode="browse", height=6)
-        self.tree.column("item", width=230, stretch=False)
+        self.tree.column("item", width=236, stretch=False)
         sb = ttk.Scrollbar(left, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="y")
@@ -94,7 +97,7 @@ class Inbox:
         ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(0, 8))
         paper_wrap = ttk.Frame(panel, style="CardInner.TFrame")
         paper_wrap.pack(fill="both", expand=True)
-        self.paper = tk.Text(paper_wrap, width=18, height=4, padx=10, pady=8, wrap="word", state="disabled",
+        self.paper = tk.Text(paper_wrap, width=18, height=4, padx=6, pady=4, wrap="word", state="disabled",
                              relief="flat", bd=0, highlightthickness=0, spacing3=3,
                              background=self.theme["paper"], foreground=self.theme["ink"],
                              selectbackground=self.theme["accent_bg"], selectforeground="#ffffff",
@@ -104,16 +107,17 @@ class Inbox:
         ps.pack(side="right", fill="y")
         self.paper.pack(fill="both", expand=True)
         bar = ttk.Frame(page)
-        bar.grid(row=4, columnspan=2, sticky="ew", pady=(12, 0))
+        bar.grid(row=4, columnspan=2, sticky="ew", pady=(10, 0))
         self.refresh = ttk.Button(bar, command=self.reload)
         self.refresh.pack(side="left")
         self.approve = ttk.Button(bar, style="Decision.TButton", command=lambda: self.ask("approve"))
         self.approve.pack(side="right")
         self.reject = ttk.Button(bar, command=lambda: self.ask("reject"))
-        self.reject.pack(side="right", padx=8)
+        self.reject.pack(side="right", padx=(0, 8))
         self.home = Dashboard(self.home_page, self)
         self.scans = ScanPage(self)
         self.forensics = ForensicsPage(self)
+        self.intel = IntelPage(self)
         self.book.bind("<<NotebookTabChanged>>", self.changed_page)
         self.choice.trace_add("write", self.translate)
         self.render()
@@ -132,6 +136,8 @@ class Inbox:
                 self.reload()
             elif self.book.select() == str(self.forensics.frame):
                 self.forensics.refresh()
+            elif self.book.select() == str(self.intel.frame):
+                self.intel.refresh()
             else:
                 self.scans.change('get')
 
@@ -142,7 +148,8 @@ class Inbox:
     def apply_language_font(self):
         family = next((self.families[f.casefold()] for f in _CJK_FAMILIES.get(self.lang, ())
                        if f.casefold() in self.families), self.system_family)
-        for face in (self.body_font, self.title_font, self.sub_font, self.brand_font, self.heading_font):
+        for face in (self.body_font, self.title_font, self.kpi_font, self.sub_font,
+                     self.brand_font, self.heading_font, self.small_font):
             face.configure(family=family)
 
     def translate(self, *_):
@@ -153,6 +160,7 @@ class Inbox:
         self.home.render()
         self.scans.render()
         self.forensics.render()
+        self.intel.render()
         self.apply_language_font()
         self.render()
         if self.on_language:
@@ -170,6 +178,7 @@ class Inbox:
         self.home.apply_theme()
         self.scans.apply_theme()
         self.forensics.apply_theme()
+        self.intel.apply_theme()
 
     def apply_theme(self):
         p = self.theme

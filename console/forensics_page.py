@@ -28,26 +28,54 @@ class ForensicsPage:
         self.state = "Unverified"
         self.until = 0
         self._note_is_error = False
+        self._last_timeline = None
         p = self._p
-        self.frame = ttk.Frame(inbox.book, padding=(18, 12))
+        self.frame = ttk.Frame(inbox.book, padding=(18, 10))
         inbox.book.add(self.frame)
-        self.banner = ttk.Label(inbox.root, padding=(18, 4), style="Banner.TLabel")
-        self.banner.pack(before=inbox.book, fill="x")
+
+        # Clean status strip with vector indicator dot (no Unicode glyph).
+        self._banner_wrap = ttk.Frame(inbox.root, padding=(18, 4), style="Banner.TFrame")
+        self._banner_wrap.pack(before=inbox.book, fill="x")
+        self._banner_dot = tk.Canvas(self._banner_wrap, width=8, height=8, highlightthickness=0, bd=0,
+                                     background=p["banner_bg"])
+        self._banner_dot.pack(side="left", padx=(0, 7))
+        self.banner = ttk.Label(self._banner_wrap, style="Banner.TLabel")
+        self.banner.pack(side="left", fill="x", expand=True)
         self._banner_line = tk.Frame(inbox.root, height=1, background=p["line"], bd=0, highlightthickness=0)
         self._banner_line.pack(before=inbox.book, fill="x")
+
+        # Consistent page header matching Dashboard / Review / Scans.
+        head = ttk.Frame(self.frame)
+        head.pack(fill="x", pady=(0, 8))
+        self.page_title = ttk.Label(head, style="Title.TLabel")
+        self.page_title.pack(side="left", anchor="w")
         self.controls = []
+        refresh_btn = ttk.Button(head, command=self.refresh)
+        refresh_btn.pack(side="right")
+        self.controls.append((2, refresh_btn))
+
+        # Clean single-row operational toolbar: investigation on left, containment on right.
         bar = ttk.Frame(self.frame)
         bar.pack(fill="x", pady=(0, 10))
-        styles = {4: "Decision.TButton", 5: "Accent.TButton"}
-        for i, action in [(2,self.refresh),(3,self.feedback),(4,lambda:self.propose(True)),(5,lambda:self.propose(False)),(6,self.drill)]:
-            b = ttk.Button(bar, command=action, style=styles.get(i, "TButton"))
-            idx = len(self.controls)
-            b.grid(row=idx//3, column=idx%3, sticky="ew", padx=(0, 8), pady=(0, 6))
+        left_bar = ttk.Frame(bar)
+        left_bar.pack(side="left")
+        right_bar = ttk.Frame(bar)
+        right_bar.pack(side="right")
+        for i, action in ((3, self.feedback), (6, self.drill)):
+            b = ttk.Button(left_bar, command=action)
+            b.pack(side="left", padx=(0, 8))
             self.controls.append((i, b))
-        inc_card = ttk.Frame(self.frame, padding=(14, 10), style="Card.TFrame")
+        for i, action, style in ((5, lambda: self.propose(False), "TButton"),
+                                 (4, lambda: self.propose(True), "Decision.TButton")):
+            b = ttk.Button(right_bar, command=action, style=style)
+            b.pack(side="left", padx=(8, 0))
+            self.controls.append((i, b))
+
+        inc_card = ttk.Frame(self.frame, padding=(14, 9), style="Card.TFrame")
         inc_card.pack(fill="x", pady=(0, 10))
         self.heading = ttk.Label(inc_card, style="Section.TLabel")
         self.heading.pack(anchor="w", pady=(0, 6))
+        ttk.Separator(inc_card, orient="horizontal").pack(fill="x", pady=(0, 6))
         inc_wrap = ttk.Frame(inc_card, style="CardInner.TFrame")
         inc_wrap.pack(fill="x")
         self.items = ttk.Treeview(inc_wrap, show="tree", selectmode="browse", height=4)
@@ -57,18 +85,19 @@ class ForensicsPage:
         self.items.pack(side="left", fill="x", expand=True)
         self.items.bind("<<TreeviewSelect>>", self.select)
 
-        tl_card = ttk.Frame(self.frame, padding=(14, 10), style="Card.TFrame")
+        tl_card = ttk.Frame(self.frame, padding=(14, 9), style="Card.TFrame")
         tl_card.pack(fill="both", expand=True)
         self.title = ttk.Label(tl_card, style="Section.TLabel")
         self.title.pack(anchor="w", pady=(0, 6))
+        ttk.Separator(tl_card, orient="horizontal").pack(fill="x", pady=(0, 6))
         tl_wrap = ttk.Frame(tl_card, style="CardInner.TFrame")
         tl_wrap.pack(fill="both", expand=True)
         self.lines = tk.Text(tl_wrap, wrap="word", height=6, state="disabled", font="TkFixedFont",
-                             background=p["surface_alt"], foreground=p["ink"],
+                             background=p["paper"], foreground=p["ink"],
                              selectbackground=p["accent_bg"], selectforeground="#ffffff",
-                             relief="flat", bd=0, highlightthickness=1, highlightbackground=p["line"],
-                             padx=10, pady=8, spacing3=2)
-        self.lines.tag_configure("summary", font=getattr(inbox, "heading_font", inbox.body_font), foreground=p["ink"], spacing3=6)
+                             relief="flat", bd=0, highlightthickness=0,
+                             padx=4, pady=2, spacing3=3)
+        self._configure_timeline_tags()
         tl_sb = ttk.Scrollbar(tl_wrap, command=self.lines.yview)
         self.lines.configure(yscrollcommand=tl_sb.set)
         tl_sb.pack(side="right", fill="y")
@@ -90,23 +119,40 @@ class ForensicsPage:
     def localized(self, state):
         return STATE.get(self.a.lang, {}).get(state,state)
 
+    def _configure_timeline_tags(self):
+        p = self._p
+        self.lines.tag_configure("summary", font=getattr(self.a, "heading_font", self.a.body_font),
+                                 foreground=p["ink"], spacing3=7)
+        self.lines.tag_configure("ts", foreground=p["muted"])
+        self.lines.tag_configure("kind", foreground=p["accent"])
+        self.lines.tag_configure("mitre", foreground=p["warn"])
+
     def apply_theme(self):
         p = self._p
         self._banner_line.configure(background=p["line"])
-        self.lines.configure(background=p["surface_alt"], foreground=p["ink"],
-                             selectbackground=p["accent_bg"], selectforeground="#ffffff",
-                             highlightbackground=p["line"])
-        self.lines.tag_configure("summary", foreground=p["ink"])
+        self.lines.configure(background=p["paper"], foreground=p["ink"],
+                             selectbackground=p["accent_bg"], selectforeground="#ffffff")
+        self._configure_timeline_tags()
         self.note.configure(foreground=p["warn"] if self._note_is_error else p["muted"])
         self.render()
 
     def render(self):
+        p = self._p
         self.a.book.tab(self.frame, text=self.t[0])
+        self.page_title.configure(text=self.t[0])
         warn_state = self.state in ("Isolated", "Applying", "RecoveryRequired")
-        dot = "● " if warn_state else "○ "
+        wrap_bg = p["warn_bg"] if warn_state else p["banner_bg"]
+        dot_color = (p["decision"] if self.state in ("Isolated", "RecoveryRequired")
+                     else p["warn"] if self.state == "Applying"
+                     else p["accent"] if self.state == "Ready"
+                     else p["muted"])
+        self._banner_wrap.configure(style="BannerWarn.TFrame" if warn_state else "Banner.TFrame")
+        self._banner_dot.configure(background=wrap_bg)
+        self._banner_dot.delete("all")
+        self._banner_dot.create_oval(1, 1, 7, 7, fill=dot_color, outline="")
         self.banner.configure(
             style="BannerWarn.TLabel" if warn_state else "Banner.TLabel",
-            text=f"{dot}{self.t[1]}: {self.localized(self.state)}" + (f" · {datetime.fromtimestamp(self.until):%H:%M:%S}" if self.until else ""),
+            text=f"{self.t[1]}: {self.localized(self.state)}" + (f" · {datetime.fromtimestamp(self.until):%H:%M:%S}" if self.until else ""),
         )
         for i,b in self.controls:
             b.configure(text=self.t[i])
@@ -164,15 +210,22 @@ class ForensicsPage:
                 self.write(self.t[11])
         self.request("ListIncidents",done,limit=50)
 
-    def write(self, value, summary=None):
+    def write(self, value, summary=None, entries=None):
         self.lines.configure(state="normal")
         self.lines.delete("1.0","end")
         if summary:
             self.lines.insert("1.0", summary + "\n", "summary")
-            if value:
-                self.lines.insert("end", value)
-        else:
-            self.lines.insert("1.0",value)
+        if entries:
+            for idx, (ts, kind, body, mitre) in enumerate(entries):
+                if idx > 0:
+                    self.lines.insert("end", "\n")
+                self.lines.insert("end", ts + "  ", "ts")
+                self.lines.insert("end", f"{kind:<8}", "kind")
+                self.lines.insert("end", body)
+                if mitre.strip():
+                    self.lines.insert("end", "  " + mitre, "mitre")
+        elif value:
+            self.lines.insert("end", value)
         self.lines.configure(state="disabled")
 
     def select(self,_=None):
@@ -186,11 +239,15 @@ class ForensicsPage:
                 return
             r=v["incident"]
             summary=f"{r['risk']}  ·  Dwell: {r['dwell_secs']} s   ·   {len(v['rows'])}/{r['count']}"
-            lines=[]
+            entries=[]
             for row in v["rows"]:
                 e=row["observation"]
-                lines.append(f"{datetime.fromtimestamp(e['at']):%H:%M:%S}  {e['kind']}   PID {e['pid']} ← {e['ppid']}  {e['image']}  {e.get('context','')}  {e['rule']}  {row['tactic']} {e['technique']}")
-            self.write("\n".join(lines), summary=summary)
+                ts = f"{datetime.fromtimestamp(e['at']):%H:%M:%S}"
+                ctx = e.get("context", "")
+                body = f"PID {e['pid']} ← {e['ppid']}  {e['image']}" + (f"  {ctx}" if ctx else "")
+                mitre = f"{e['rule']}  {row['tactic']} {e['technique']}".strip()
+                entries.append((ts, e["kind"], body, mitre))
+            self.write("", summary=summary, entries=entries)
         self.request("GetAttackChain",done,incident_id=key,before=2**63-1,limit=100)
 
     def feedback(self):

@@ -40,35 +40,52 @@ class Dashboard:
         self.scope = ttk.Label(frame, style="Muted.TLabel")
         self.scope.grid(row=1, columnspan=2, sticky="w", pady=(2, 8))
 
-        cards = ttk.Frame(frame)
-        cards.grid(row=2, columnspan=2, sticky="ew", pady=(0, 8))
+        # Unified 3-column KPI strip (replaces 3 competing boxed cards).
+        kpi_strip = ttk.Frame(frame, padding=1, style="Card.TFrame")
+        kpi_strip.grid(row=2, columnspan=2, sticky="ew", pady=(0, 8))
         self.cards = []
-        self._card_bars = []
+        self._card_dots = []
+        self._dividers = []
         for i in range(3):
-            cards.columnconfigure(i, weight=1, uniform="metric")
-            card = ttk.Frame(cards, padding=1, style="Card.TFrame")
-            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 10, 0))
-            bar = tk.Frame(card, height=2, background=p["line"], bd=0, highlightthickness=0)
-            bar.pack(fill="x")
-            body = ttk.Frame(card, padding=(14, 5, 14, 7), style="CardInner.TFrame")
-            body.pack(fill="both", expand=True)
-            label = ttk.Label(body, style="Card.TLabel")
-            value = ttk.Label(body, style="Number.TLabel")
-            label.pack(anchor="w")
-            value.pack(anchor="w", pady=(1, 0))
+            col = i * 2
+            kpi_strip.columnconfigure(col, weight=1, uniform="metric")
+            if i > 0:
+                div = tk.Frame(kpi_strip, width=1, background=p["line"], bd=0, highlightthickness=0)
+                div.grid(row=0, column=col - 1, sticky="ns", pady=8)
+                self._dividers.append(div)
+            cell = ttk.Frame(kpi_strip, padding=(14, 7, 14, 8), style="CardInner.TFrame")
+            cell.grid(row=0, column=col, sticky="nsew")
+            top_row = ttk.Frame(cell, style="CardInner.TFrame")
+            top_row.pack(anchor="w")
+            dot = tk.Canvas(top_row, width=8, height=8, highlightthickness=0, bd=0, background=p["paper"])
+            dot.pack(side="left", padx=(0, 6))
+            label = ttk.Label(top_row, style="Card.TLabel")
+            label.pack(side="left")
+            value = ttk.Label(cell, style="Number.TLabel")
+            value.pack(anchor="w", pady=(2, 0))
+            if i == 2:
+                for w in (cell, top_row, dot, label, value):
+                    w.configure(cursor="hand2")
+                    w.bind("<Button-1>", lambda _: self.open_inbox())
             self.cards.append((label, value))
-            self._card_bars.append(bar)
+            self._card_dots.append(dot)
 
-        charts = ttk.Frame(frame)
-        charts.grid(row=3, columnspan=2, sticky="ew", pady=(0, 10))
+        # Unified 3-pane telemetry chart strip aligned edge-to-edge with KPI & table.
+        chart_strip = ttk.Frame(frame, padding=1, style="Card.TFrame")
+        chart_strip.grid(row=3, columnspan=2, sticky="ew", pady=(0, 10))
         for i in range(3):
-            charts.columnconfigure(i, weight=1, uniform="chart")
-        self.severity_chart = SeverityDonut(charts, app)
+            chart_strip.columnconfigure(i * 2, weight=1, uniform="chart")
+        self.severity_chart = SeverityDonut(chart_strip, app)
         self.severity_chart.grid(row=0, column=0, sticky="nsew")
-        self.category_chart = CategoryBars(charts, app, self.select_category)
-        self.category_chart.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
-        self.activity_chart = ActivityChart(charts, app)
-        self.activity_chart.grid(row=0, column=2, sticky="nsew", padx=(10, 0))
+        div1 = tk.Frame(chart_strip, width=1, background=p["line"], bd=0, highlightthickness=0)
+        div1.grid(row=0, column=1, sticky="ns", pady=8)
+        self.category_chart = CategoryBars(chart_strip, app, self.select_category)
+        self.category_chart.grid(row=0, column=2, sticky="nsew")
+        div2 = tk.Frame(chart_strip, width=1, background=p["line"], bd=0, highlightthickness=0)
+        div2.grid(row=0, column=3, sticky="ns", pady=8)
+        self.activity_chart = ActivityChart(chart_strip, app)
+        self.activity_chart.grid(row=0, column=4, sticky="nsew")
+        self._dividers.extend((div1, div2))
 
         panel = ttk.Frame(frame)
         panel.grid(row=4, columnspan=2, sticky="nsew")
@@ -93,13 +110,13 @@ class Dashboard:
         sb.grid(row=0, column=1, sticky="ns")
         self.table.bind("<<TreeviewSelect>>", lambda _: self.detail())
 
-        detail = ttk.Frame(frame, padding=(12, 6), style="Card.TFrame")
+        detail = ttk.Frame(frame, padding=(12, 7), style="Card.TFrame")
         detail.grid(row=5, columnspan=2, sticky="ew", pady=(8, 0))
         self.paper = tk.Text(detail, height=5, width=20, wrap="word", font=app.body_font,
                              background=p["paper"], foreground=p["ink"],
                              selectbackground=p["accent_bg"], selectforeground="#ffffff",
                              relief="flat", bd=0, highlightthickness=0,
-                             padx=4, pady=1, spacing3=0, state="disabled")
+                             padx=4, pady=1, spacing3=1, state="disabled")
         scroll = ttk.Scrollbar(detail, command=self.paper.yview)
         self.paper.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -114,9 +131,11 @@ class Dashboard:
 
     def apply_theme(self):
         p = self.app.theme
+        for div in self._dividers:
+            div.configure(background=p["line"])
         self.table.tag_configure("even", background=p["paper"], foreground=p["ink"])
         self.table.tag_configure("odd", background=p["surface_alt"], foreground=p["ink"])
-        self.table.tag_configure("priority", foreground=p["warn"], background=p["warn_bg"])
+        self.table.tag_configure("priority", foreground=p["warn_row_fg"], background=p["warn_row_bg"])
         self.paper.configure(background=p["paper"], foreground=p["ink"],
                              selectbackground=p["accent_bg"], selectforeground="#ffffff")
         self.paper.tag_configure("lead", font=self.app.heading_font, foreground=p["ink"])
@@ -189,11 +208,13 @@ class Dashboard:
         counts = (None if self.rows is None else len(self.rows),
                   None if self.rows is None else sum(r.severity in ("High", "Critical") for r in self.rows),
                   "100+" if pending == 100 else pending)
-        for (label, value), bar, key, count in zip(self.cards, self._card_bars, ("recent", "high", "pending"), counts):
+        for (label, value), dot, key, count in zip(self.cards, self._card_dots, ("recent", "high", "pending"), counts):
             label.configure(text=t[key])
             tone = "Warn" if key == "high" and count else "Pending" if key == "pending" and count else "Number"
-            bar_color = p["warn"] if tone == "Warn" else p["accent"] if tone == "Pending" else (p["card_neutral"] if count else p["line"])
-            bar.configure(background=bar_color)
+            dot_color = p["warn"] if tone == "Warn" else p["accent"] if tone == "Pending" else (p["card_neutral"] if count else p["line_strong"])
+            dot.configure(background=p["paper"])
+            dot.delete("all")
+            dot.create_oval(1, 1, 7, 7, fill=dot_color, outline="")
             value.configure(text="—" if count is None else str(count), style=tone + ".TLabel")
 
         cat_labels = {"IocHit": "IOC", "YaraMatch": "YARA", "Behavior": t["behavior"], "Vulnerability": t["vuln"]}

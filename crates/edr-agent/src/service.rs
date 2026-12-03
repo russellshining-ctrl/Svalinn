@@ -103,6 +103,8 @@ pub(super) struct Host {
     scan_thread: Mutex<Option<thread::JoinHandle<()>>>,
     network_thread: Worker,
     drill_thread: Worker,
+    intel_thread: Worker,
+    intel_mgr: Mutex<crate::intel::IntelManager>,
     intel: PathBuf,
     excluded: Vec<PathBuf>,
     recent: Mutex<Recent>,
@@ -660,6 +662,85 @@ impl Host {
         }
         Ok(Reply::Proposals { items })
     }
+    fn spawn_intel_update(self: &Arc<Self>) -> edr_ipc::Result<()> {
+        let mut slot = self.intel_thread.lock().map_err(|_| Code::IpcUnavailable)?;
+        reap(&mut slot);
+        if slot.is_some() {
+            return Err(Code::UpdateBusy);
+        }
+        let (feed, key_path) = self
+            .intel_mgr
+            .lock()
+            .map_err(|_| Code::IpcUnavailable)?
+            .begin_update()?;
+        let h = self.clone();
+        match thread::Builder::new()
+            .name("intel-update".into())
+            .spawn(move || {
+                let outcome = crate::worker("svalinn-validate").and_then(|validator| {
+                    crate::intel::execute_update(&h.intel, &feed, &key_path, &validator)
+                });
+                if let Ok(mut mgr) = h.intel_mgr.lock() {
+                    mgr.finish_update(outcome, crate::intel::now_unix());
+                }
+            }) {
+            Ok(t) => {
+                *slot = Some(t);
+                Ok(())
+            }
+            Err(err) => {
+                if let Ok(mut mgr) = self.intel_mgr.lock() {
+                    mgr.finish_update(Err(err.into()), crate::intel::now_unix());
+                }
+                Err(Code::InternalError)
+            }
+        }
+    }
+    fn intel_tick(self: &Arc<Self>) {
+        let due = self
+            .intel_mgr
+            .lock()
+            .ok()
+            .is_some_and(|m| m.due(crate::intel::now_unix()));
+        if due && let Err(e) = self.spawn_intel_update() {
+            eprintln!("Intel auto-update: {e}");
+        }
+    }
+    fn intel_command(self: &Arc<Self>, c: &Command) -> edr_ipc::Result<Reply> {
+        match c {
+            Command::GetIntelStatus {} => Ok(self
+                .intel_mgr
+                .lock()
+                .map_err(|_| Code::IpcUnavailable)?
+                .status()),
+            Command::ListThreats { kind, limit } => Ok(Reply::ThreatList {
+                items: crate::intel::list_threats(&self.intel, *kind, *limit),
+            }),
+            Command::SaveIntelConfig {
+                auto_enabled,
+                interval_hours,
+                feed,
+                public_key_path,
+            } => {
+                self.intel_mgr
+                    .lock()
+                    .map_err(|_| Code::IpcUnavailable)?
+                    .save_config(
+                        *auto_enabled,
+                        *interval_hours,
+                        feed.clone(),
+                        public_key_path.clone(),
+                        crate::intel::now_unix(),
+                    )?;
+                Ok(Reply::IntelConfigSaved {})
+            }
+            Command::RunIntelUpdate {} => {
+                self.spawn_intel_update()?;
+                Ok(Reply::IntelUpdateStarted {})
+            }
+            _ => Err(Code::IpcUnknownMethod),
+        }
+    }
     fn handle(self: &Arc<Self>, c: &Command) -> edr_ipc::Result<Reply> {
         match c {
             Command::StartScan {
@@ -792,6 +873,7 @@ impl Host {
                 Ok(Reply::ProposalApproved { proposal_id: *id })
             }
             _ if c.is_forensics() => self.forensic_command(c),
+            _ if c.is_intel() => self.intel_command(c),
             _ => Err(Code::IpcUnknownMethod),
         }
     }
@@ -875,6 +957,8 @@ impl Service {
             scan_thread: Default::default(),
             network_thread: Default::default(),
             drill_thread: Default::default(),
+            intel_thread: Default::default(),
+            intel_mgr: Mutex::new(crate::intel::IntelManager::open(&store)),
             schedules: if daemon {
                 Some(Mutex::new(crate::schedules::Scheduler::open(&store)?))
             } else {
@@ -925,6 +1009,7 @@ impl Service {
                             },
                             _ = tick.tick() => {
                                 if let Err(e)=h.tick(){eprintln!("Scan scheduler: {e}")}
+                                h.intel_tick();
                                 if let Err(e)=h.expire_due(chrono::Utc::now()) { eprintln!("Approval expiry: {e}"); }
                             }
                         }
@@ -1001,6 +1086,7 @@ impl Drop for Service {
         // IPC and telemetry have both stopped: no new workers can be dispatched.
         join_worker(&self.host.network_thread);
         join_worker(&self.host.drill_thread);
+        join_worker(&self.host.intel_thread);
         if let Ok(Some(e)) = self.host.manager.current() {
             let _ = self.host.manager.cancel(e.scan_id);
         }

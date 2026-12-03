@@ -29,6 +29,14 @@ pub struct Finding<'a> {
     pub weight: u8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSummary {
+    pub reason_code: String,
+    pub summary: String,
+    pub attack_id: String,
+    pub weight: u8,
+}
+
 #[derive(Debug)]
 pub struct RuleError {
     pub document: usize,
@@ -205,6 +213,19 @@ impl RuleSet {
                     attack_id: c.attack_id.as_deref().unwrap_or(&r.attack_id),
                     weight: r.weight,
                 })
+            })
+            .collect()
+    }
+
+    /// Read-only metadata for all loaded behavioral detection rules.
+    pub fn summaries(&self) -> Vec<RuleSummary> {
+        self.0
+            .iter()
+            .map(|r| RuleSummary {
+                reason_code: r.reason_code.clone(),
+                summary: r.summary.clone(),
+                attack_id: r.attack_id.clone(),
+                weight: r.weight,
             })
             .collect()
     }

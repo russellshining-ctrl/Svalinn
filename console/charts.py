@@ -48,13 +48,13 @@ class SeverityDonut(ttk.Frame):
     """Compact donut chart with direct numeric + percentage legend."""
 
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(12, 6), style="Card.TFrame")
+        super().__init__(parent, padding=(14, 7), style="CardInner.TFrame")
         self.app = app
         self._rows = None
         self._labels = {}
-        self.head = ttk.Label(self, style="CardInk.TLabel", font=app.heading_font)
+        self.head = ttk.Label(self, style="Card.TLabel", font=app.heading_font)
         self.head.pack(anchor="w", pady=(0, 3))
-        self.canvas = tk.Canvas(self, height=82, highlightthickness=0, bd=0,
+        self.canvas = tk.Canvas(self, height=78, highlightthickness=0, bd=0,
                                 background=app.theme["paper"])
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self._draw())
@@ -68,15 +68,16 @@ class SeverityDonut(ttk.Frame):
     def _draw(self):
         c = self.canvas
         p = self.app.theme
+        small = getattr(self.app, "small_font", self.app.body_font)
         c.configure(background=p["paper"])
         c.delete("all")
         w = c.winfo_width() if c.winfo_width() > 1 else 200
-        h = c.winfo_height() if c.winfo_height() > 1 else 82
-        size = min(68, h - 6)
-        x0, y0 = 6, (h - size) // 2
+        h = c.winfo_height() if c.winfo_height() > 1 else 78
+        size = min(64, h - 6)
+        x0, y0 = 4, (h - size) // 2
         x1, y1 = x0 + size, y0 + size
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        hole = size * 0.31
+        hole = size * 0.34
 
         slices = severity_slices(self._rows)
         total = 0 if self._rows is None else len(self._rows)
@@ -93,7 +94,7 @@ class SeverityDonut(ttk.Frame):
             center = "—" if self._rows is None else "0"
             c.create_text(cx, cy, text=center, fill=p["muted"], font=self.app.sub_font)
             lx = x1 + 16
-            c.create_text(lx, cy, text="—", anchor="w", fill=p["muted"], font=self.app.body_font)
+            c.create_text(lx, cy, text="—", anchor="w", fill=p["muted"], font=small)
             return
 
         if len(slices) == 1:
@@ -104,23 +105,24 @@ class SeverityDonut(ttk.Frame):
             for key, val in slices:
                 extent = -(val / total) * 360.0
                 c.create_arc(x0, y0, x1, y1, start=start, extent=extent,
-                             fill=colors[key], outline=p["paper"], width=1.5)
+                             fill=colors[key], outline=p["paper"], width=2)
                 start += extent
         c.create_oval(cx - hole, cy - hole, cx + hole, cy + hole, fill=p["paper"], outline="")
         c.create_text(cx, cy, text=str(total), fill=p["ink"], font=self.app.sub_font)
 
-        # Direct labeled legend (never rely on color alone).
-        lx = x1 + 14
+        # Direct labeled legend aligned cleanly without wide gaps.
+        lx = x1 + 16
+        right_x = min(w - 4, lx + 148)
         row_h = min(20, max(16, (h - 6) // max(1, len(slices))))
         top_y = (h - row_h * len(slices)) // 2 + row_h // 2
         for i, (key, val) in enumerate(slices):
             ry = top_y + i * row_h
-            c.create_oval(lx, ry - 4, lx + 8, ry + 4, fill=colors[key], outline="")
+            c.create_oval(lx, ry - 3.5, lx + 7, ry + 3.5, fill=colors[key], outline="")
             label = self._labels.get(key, key)
-            c.create_text(lx + 13, ry, text=label, anchor="w", fill=p["ink"], font=self.app.body_font)
+            c.create_text(lx + 12, ry, text=label, anchor="w", fill=p["ink"], font=small)
             pct = round(val * 100 / total)
-            c.create_text(w - 4, ry, text=f"{val} ({pct}%)", anchor="e",
-                          fill=p["muted"], font="TkFixedFont")
+            c.create_text(right_x, ry, text=f"{val} · {pct}%", anchor="e",
+                          fill=p["muted"], font=small)
 
 
 class CategoryBars(ttk.Frame):
@@ -129,31 +131,35 @@ class CategoryBars(ttk.Frame):
     ORDER = ("IocHit", "YaraMatch", "Behavior", "Vulnerability")
 
     def __init__(self, parent, app, on_select):
-        super().__init__(parent, padding=(12, 6), style="Card.TFrame")
+        super().__init__(parent, padding=(14, 7), style="CardInner.TFrame")
         self.app = app
         self._on_select = on_select
         self._rows = None
         self._active = ""
+        self._hover_key = None
         self._labels = {}
         self._hitboxes = []
         top = ttk.Frame(self, style="CardInner.TFrame")
         top.pack(fill="x", pady=(0, 3))
-        self.head = ttk.Label(top, style="CardInk.TLabel", font=app.heading_font)
+        self.head = ttk.Label(top, style="Card.TLabel", font=app.heading_font)
         self.head.pack(side="left", anchor="w")
         self.badge = ttk.Label(top, style="Card.TLabel")
         self.badge.pack(side="right", anchor="e")
-        self.canvas = tk.Canvas(self, height=82, highlightthickness=0, bd=0,
+        self.canvas = tk.Canvas(self, height=78, highlightthickness=0, bd=0,
                                 background=app.theme["paper"], cursor="hand2")
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self._draw())
         self.canvas.bind("<Button-1>", self._click)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", self._on_leave)
 
     def update_data(self, title, rows, active_category, labels):
         self.head.configure(text=title)
         self._rows = rows
         self._active = active_category
         self._labels = labels
-        self.badge.configure(text=labels.get(active_category, "") if active_category else "")
+        self.badge.configure(text=labels.get(active_category, "") if active_category else "",
+                             foreground=self.app.theme["accent"] if active_category else self.app.theme["muted"])
         self._draw()
 
     def _click(self, event):
@@ -162,14 +168,30 @@ class CategoryBars(ttk.Frame):
                 self._on_select("" if self._active == key else key)
                 return
 
+    def _on_motion(self, event):
+        found = None
+        for y0, y1, key in self._hitboxes:
+            if y0 <= event.y <= y1:
+                found = key
+                break
+        if found != self._hover_key:
+            self._hover_key = found
+            self._draw()
+
+    def _on_leave(self, _):
+        if self._hover_key is not None:
+            self._hover_key = None
+            self._draw()
+
     def _draw(self):
         c = self.canvas
         p = self.app.theme
+        small = getattr(self.app, "small_font", self.app.body_font)
         c.configure(background=p["paper"])
         c.delete("all")
         self._hitboxes = []
         w = c.winfo_width() if c.winfo_width() > 1 else 200
-        h = c.winfo_height() if c.winfo_height() > 1 else 82
+        h = c.winfo_height() if c.winfo_height() > 1 else 78
 
         counts = {k: 0 for k in self.ORDER}
         for r in self._rows or ():
@@ -185,7 +207,7 @@ class CategoryBars(ttk.Frame):
         }
         row_h = h / len(self.ORDER)
         label_w = min(84, max(58, int(w * 0.34)))
-        num_w = 28
+        num_w = 24
         bar_x0 = label_w + 4
         bar_x1 = max(bar_x0 + 24, w - num_w - 6)
         bar_span = bar_x1 - bar_x0
@@ -199,12 +221,14 @@ class CategoryBars(ttk.Frame):
             dimmed = bool(self._active) and self._active != key
             if self._active == key:
                 c.create_rectangle(0, y0 + 1, w, y1 - 1, fill=p["accent_soft"], outline="")
+            elif self._hover_key == key:
+                c.create_rectangle(0, y0 + 1, w, y1 - 1, fill=p["surface_alt"], outline="")
             label = self._labels.get(key, key)
             if len(label) > 10:
                 label = label[:9] + "…"
             c.create_text(2, cy, text=label, anchor="w",
-                          fill=p["muted"] if dimmed else p["ink"], font=self.app.body_font)
-            bh = 7
+                          fill=p["muted"] if dimmed or val == 0 else p["ink"], font=small)
+            bh = 6
             c.create_rectangle(bar_x0, cy - bh / 2, bar_x1, cy + bh / 2,
                                fill=p["chart_track"], outline="")
             if peak > 0 and val > 0:
@@ -214,14 +238,14 @@ class CategoryBars(ttk.Frame):
                                    fill=bar_color, outline="")
             val_txt = "—" if self._rows is None else str(val)
             c.create_text(w - 2, cy, text=val_txt, anchor="e",
-                          fill=p["ink"] if val > 0 and not dimmed else p["muted"], font="TkFixedFont")
+                          fill=p["ink"] if val > 0 and not dimmed else p["muted"], font=small)
 
 
 class ActivityChart(ttk.Frame):
     """Chronological alert-activity stacked bar sparkline with hover readout."""
 
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(12, 6), style="Card.TFrame")
+        super().__init__(parent, padding=(14, 7), style="CardInner.TFrame")
         self.app = app
         self._rows = None
         self._buckets = []
@@ -229,11 +253,11 @@ class ActivityChart(ttk.Frame):
         self._hover_idx = None
         top = ttk.Frame(self, style="CardInner.TFrame")
         top.pack(fill="x", pady=(0, 3))
-        self.head = ttk.Label(top, style="CardInk.TLabel", font=app.heading_font)
+        self.head = ttk.Label(top, style="Card.TLabel", font=app.heading_font)
         self.head.pack(side="left", anchor="w")
-        self.readout = ttk.Label(top, style="Card.TLabel", font="TkFixedFont")
+        self.readout = ttk.Label(top, style="Card.TLabel", font=getattr(app, "small_font", app.body_font))
         self.readout.pack(side="right", anchor="e")
-        self.canvas = tk.Canvas(self, height=82, highlightthickness=0, bd=0,
+        self.canvas = tk.Canvas(self, height=78, highlightthickness=0, bd=0,
                                 background=app.theme["paper"])
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self._draw())
@@ -255,10 +279,10 @@ class ActivityChart(ttk.Frame):
         if self._hover_idx is not None and 0 <= self._hover_idx < len(self._buckets):
             ts, total, high = self._buckets[self._hover_idx]
             suffix = f" ({high}!)" if high else ""
-            self.readout.configure(text=f"{_hhmm(ts)} · {total}{suffix}")
+            self.readout.configure(text=f"{_hhmm(ts)} · {total}{suffix}", foreground=self.app.theme["ink"])
         else:
             peak = max(b[1] for b in self._buckets)
-            self.readout.configure(text=f"max {peak}")
+            self.readout.configure(text=f"max {peak}", foreground=self.app.theme["muted"])
 
     def _on_motion(self, event):
         found = None
@@ -280,29 +304,30 @@ class ActivityChart(ttk.Frame):
     def _draw(self):
         c = self.canvas
         p = self.app.theme
+        small = getattr(self.app, "small_font", self.app.body_font)
         c.configure(background=p["paper"])
         c.delete("all")
         self._bars = []
         w = c.winfo_width() if c.winfo_width() > 1 else 200
-        h = c.winfo_height() if c.winfo_height() > 1 else 82
-        top_pad = 6
+        h = c.winfo_height() if c.winfo_height() > 1 else 78
+        top_pad = 5
         axis_y = h - 16
         plot_h = max(24, axis_y - top_pad)
 
-        # Subtle horizontal gridlines + baseline.
+        # Subtle horizontal mid-line + crisp baseline.
         mid_y = top_pad + plot_h / 2
         c.create_line(2, mid_y, w - 2, mid_y, fill=p["line"], dash=(2, 3))
         c.create_line(2, axis_y, w - 2, axis_y, fill=p["line_strong"])
 
         if not self._buckets:
             c.create_text(w / 2, top_pad + plot_h / 2, text="—" if self._rows is None else "0",
-                          fill=p["muted"], font=self.app.body_font)
+                          fill=p["muted"], font=small)
             return
 
         peak = max(1, max(b[1] for b in self._buckets))
         n = len(self._buckets)
         slot = (w - 8) / n
-        gap = max(2, min(5, slot * 0.28))
+        gap = max(3, min(6, slot * 0.32))
 
         for i, (ts, total, high) in enumerate(self._buckets):
             x0 = 4 + i * slot + gap / 2
@@ -325,8 +350,8 @@ class ActivityChart(ttk.Frame):
                 c.create_rectangle(x0, axis_y - bar_h, x1, axis_y, fill=p["chart_high"], outline="")
 
         c.create_text(4, h - 7, text=_hhmm(self._buckets[0][0]), anchor="w",
-                      fill=p["muted"], font="TkFixedFont")
+                      fill=p["muted"], font=small)
         c.create_text(w / 2, h - 7, text=_hhmm(self._buckets[n // 2][0]), anchor="center",
-                      fill=p["muted"], font="TkFixedFont")
+                      fill=p["muted"], font=small)
         c.create_text(w - 4, h - 7, text=_hhmm(self._buckets[-1][0]), anchor="e",
-                      fill=p["muted"], font="TkFixedFont")
+                      fill=p["muted"], font=small)

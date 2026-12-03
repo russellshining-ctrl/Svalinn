@@ -27,6 +27,7 @@ pub enum Code {
     AuditTamperDetected,
     ScanBusy,
     ScanNotRunning,
+    UpdateBusy,
 }
 impl Code {
     pub const fn message(self) -> &'static str {
@@ -36,6 +37,7 @@ impl Code {
             Self::NetworkBusy => "A network policy operation is already running.",
             Self::ScanBusy => "A scan is already running.",
             Self::ScanNotRunning => "This scan is not running.",
+            Self::UpdateBusy => "A threat-intelligence update is already running.",
             Self::IpcMalformedJson => "Malformed JSON.",
             Self::IpcInvalidRequest => "Invalid request.",
             Self::IpcUnknownMethod => "Unknown method.",
@@ -162,6 +164,8 @@ pub struct ScanProgressEvent {
     pub scanned_count: u64,
     pub findings_count: u64,
     pub skipped_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
     pub current_path_hint: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +246,73 @@ impl Incident {
             && (0..=self.last - self.first).contains(&self.dwell_secs)
             && self.count > 0
             && matches!(self.risk.as_str(), "Low" | "Medium" | "High-Critical")
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThreatKind {
+    All,
+    Virus,
+    Behavior,
+    Cve,
+    Ioc,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreatItem {
+    pub kind: ThreatKind,
+    pub id: String,
+    pub score: String,
+    pub severity: String,
+    pub summary: String,
+    pub source: String,
+    pub updated_at: String,
+}
+impl ThreatItem {
+    fn valid(&self) -> bool {
+        self.kind != ThreatKind::All
+            && !self.id.is_empty()
+            && self.id.len() <= 160
+            && self.score.len() <= 80
+            && matches!(
+                self.severity.as_str(),
+                "Critical" | "High" | "Medium" | "Low" | "Info"
+            )
+            && self.summary.len() <= 256
+            && self.source.len() <= 80
+            && self.updated_at.len() <= 40
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntelStatus {
+    pub sequence: u64,
+    pub built_at: String,
+    pub expires_at: String,
+    pub yara_count: u64,
+    pub ioc_count: u64,
+    pub behavior_count: u64,
+    pub cve_count: u64,
+    pub kev_count: u64,
+    pub critical_cve_count: u64,
+    pub auto_enabled: bool,
+    pub interval_hours: u16,
+    pub feed: String,
+    pub public_key_path: String,
+    pub state: String,
+    pub last_check_at: Option<i64>,
+    pub last_update_at: Option<i64>,
+    pub next_check_at: Option<i64>,
+    pub last_error: String,
+}
+impl IntelStatus {
+    fn valid(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "NeverRun" | "Running" | "Updated" | "UpToDate" | "Failed"
+        ) && (1..=168).contains(&self.interval_hours)
+            && self.feed.len() <= 2048
+            && self.public_key_path.len() <= 2048
+            && self.last_error.len() <= 256
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,6 +396,12 @@ pub enum Reply {
     RestoreRequested {
         proposal_id: Uuid,
     },
+    IntelStatus(Box<IntelStatus>),
+    ThreatList {
+        items: Vec<ThreatItem>,
+    },
+    IntelConfigSaved {},
+    IntelUpdateStarted {},
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -395,6 +472,18 @@ pub enum Command {
     RequestRestore {
         quarantine_id: Uuid,
     },
+    GetIntelStatus {},
+    ListThreats {
+        kind: ThreatKind,
+        limit: u16,
+    },
+    SaveIntelConfig {
+        auto_enabled: bool,
+        interval_hours: u16,
+        feed: String,
+        public_key_path: String,
+    },
+    RunIntelUpdate {},
 }
 fn english(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 1024 && s.bytes().all(|c| c == b' ' || c.is_ascii_graphic())
@@ -406,6 +495,15 @@ fn stable(s: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
 }
 impl Command {
+    pub fn is_intel(&self) -> bool {
+        matches!(
+            self,
+            Self::GetIntelStatus {}
+                | Self::ListThreats { .. }
+                | Self::SaveIntelConfig { .. }
+                | Self::RunIntelUpdate {}
+        )
+    }
     pub fn is_forensics(&self) -> bool {
         matches!(
             self,
@@ -461,6 +559,20 @@ impl Command {
                 reason,
             } => !proposal_id.is_nil() && english(reason),
             Self::RequestRestore { quarantine_id } => !quarantine_id.is_nil(),
+            Self::GetIntelStatus {} | Self::RunIntelUpdate {} => true,
+            Self::ListThreats { limit, .. } => (1..=MAX_ITEMS).contains(limit),
+            Self::SaveIntelConfig {
+                interval_hours,
+                feed,
+                public_key_path,
+                ..
+            } => {
+                (1..=168).contains(interval_hours)
+                    && feed.len() <= 2048
+                    && !feed.chars().any(char::is_control)
+                    && public_key_path.len() <= 2048
+                    && !public_key_path.chars().any(char::is_control)
+            }
         }
     }
     pub(crate) fn accepts(&self, r: &Reply) -> bool {
@@ -606,6 +718,15 @@ impl Command {
             (Self::RequestRestore { .. }, Reply::RestoreRequested { proposal_id }) => {
                 !proposal_id.is_nil()
             }
+            (Self::GetIntelStatus {}, Reply::IntelStatus(status)) => status.valid(),
+            (Self::ListThreats { kind, limit }, Reply::ThreatList { items }) => {
+                items.len() <= usize::from(*limit)
+                    && items
+                        .iter()
+                        .all(|it| it.valid() && (*kind == ThreatKind::All || it.kind == *kind))
+            }
+            (Self::SaveIntelConfig { .. }, Reply::IntelConfigSaved {})
+            | (Self::RunIntelUpdate {}, Reply::IntelUpdateStarted {}) => true,
             _ => false,
         }
     }
@@ -674,6 +795,10 @@ pub(crate) fn decode(bytes: &[u8]) -> std::result::Result<(u64, Command), (Optio
             | "ListRecentAlerts"
             | "ListQuarantine"
             | "RequestRestore"
+            | "GetIntelStatus"
+            | "ListThreats"
+            | "SaveIntelConfig"
+            | "RunIntelUpdate"
     ) {
         return Err((id, Code::IpcUnknownMethod));
     }
@@ -750,5 +875,12 @@ mod scan_tests {
         );
         let raw=br#"{"jsonrpc":"2.0","id":1,"method":"StartScan","params":{"scope":"Quick","target_paths":[],"arbitrary":true}}"#;
         assert_eq!(decode(raw), Err((Some(1), Code::IpcInvalidParams)));
+
+        let legacy = format!(
+            r#"{{"scan_id":"{id}","state":"Complete","scanned_count":3,"findings_count":1,"skipped_count":0,"current_path_hint":""}}"#
+        );
+        let parsed: ScanProgressEvent = serde_json::from_str(&legacy).unwrap();
+        assert_eq!(parsed.total_count, None);
+        assert!(parsed.valid());
     }
 }

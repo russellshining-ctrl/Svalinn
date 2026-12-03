@@ -94,6 +94,15 @@ class Agent:
         expected={"ListIncidents":"INCIDENTS","QueryTelemetry":"TELEMETRY","GetAttackChain":"ATTACK_CHAIN_TIMELINE","SetIncidentFeedback":"RULE_FEEDBACK","GetRuleStats":"RULE_FEEDBACK","GetHostIsolation":"HOST_CONTROL","IsolateHostNetwork":"HOST_PROPOSAL","RestoreHostNetwork":"HOST_PROPOSAL","ConfirmHostAction":"HOST_ACTION_ACCEPTED","RunRestoreIntegrityDrill":"RESTORE_DRILL","GetRestoreDrill":"RESTORE_DRILL"}
         return self._control("forensics-control", expected, method, params)
 
+    def intel(self, method, **params):
+        expected = {
+            "GetIntelStatus": "INTEL_STATUS",
+            "ListThreats": "THREAT_LIST",
+            "SaveIntelConfig": "INTEL_CONFIG_SAVED",
+            "RunIntelUpdate": "INTEL_UPDATE_STARTED",
+        }
+        return self._control("intel-control", expected, method, params)
+
     def _control(self, subcommand, expected, method, params):
         if method not in expected:
             raise ValueError("unsupported control method")

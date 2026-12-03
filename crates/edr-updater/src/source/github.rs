@@ -142,22 +142,51 @@ fn asset(
     );
     Ok(response)
 }
+fn auth_header() -> Result<Option<HeaderValue>> {
+    match std::env::var("SVALINN_GITHUB_TOKEN") {
+        Ok(s) => {
+            ensure!(
+                !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid staging credential"
+            );
+            let mut h = HeaderValue::from_str(&format!("Bearer {s}"))?;
+            h.set_sensitive(true);
+            Ok(Some(h))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => anyhow::bail!("invalid staging credential"),
+    }
+}
+fn index_metadata(m: Metadata, tag: &str) -> Result<BTreeMap<String, u64>> {
+    ensure!(
+        !m.draft && m.prerelease && m.tag_name == tag && m.assets.len() <= 32,
+        "FORMAT: unexpected staging release"
+    );
+    let mut map = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    for a in m.assets {
+        ensure!(
+            a.state == "uploaded"
+                && a.id > 0
+                && ids.insert(a.id)
+                && map.insert(a.name, a.id).is_none(),
+            "FORMAT: duplicate or incomplete release asset"
+        );
+    }
+    for n in [
+        "manifest.json",
+        "manifest.json.sig",
+        "threat_intel.sqlite.zst",
+        "yara_rules.tar.zst",
+    ] {
+        ensure!(map.contains_key(n), "FORMAT: missing release asset {n}");
+    }
+    Ok(map)
+}
 impl Release {
     pub(super) fn resolve(tag: &str) -> Result<Self> {
         let seq = sequence(tag)?;
-        let auth = match std::env::var("SVALINN_GITHUB_TOKEN") {
-            Ok(s) => {
-                ensure!(
-                    !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()),
-                    "invalid staging credential"
-                );
-                let mut h = HeaderValue::from_str(&format!("Bearer {s}"))?;
-                h.set_sensitive(true);
-                Some(h)
-            }
-            Err(std::env::VarError::NotPresent) => None,
-            Err(_) => anyhow::bail!("invalid staging credential"),
-        };
+        let auth = auth_header()?;
         let client = client()?;
         let u = format!("{REPO}/releases/tags/{tag}");
         let r = send(
@@ -175,6 +204,44 @@ impl Release {
         Ok(Self {
             client,
             index: index(&raw, tag)?,
+            seq,
+            auth,
+        })
+    }
+    pub(super) fn resolve_latest() -> Result<Self> {
+        let auth = auth_header()?;
+        let client = client()?;
+        let u = format!("{REPO}/releases?per_page=10");
+        let r = send(
+            request(&client, &u, "application/vnd.github+json", auth.as_ref())
+                .timeout(Duration::from_secs(12)),
+        )?;
+        ensure!(
+            r.status() == StatusCode::OK,
+            "transport: release list HTTP {}",
+            r.status()
+        );
+        let mut raw = vec![];
+        r.take(524289).read_to_end(&mut raw)?;
+        ensure!(raw.len() <= 524288, "LIMIT: release list metadata");
+        let releases: Vec<Metadata> = serde_json::from_slice(&raw)?;
+        let mut best: Option<(u64, BTreeMap<String, u64>)> = None;
+        for m in releases {
+            let Ok(seq) = sequence(&m.tag_name) else {
+                continue;
+            };
+            let tag = m.tag_name.clone();
+            let Ok(idx) = index_metadata(m, &tag) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|(b, _)| seq > *b) {
+                best = Some((seq, idx));
+            }
+        }
+        let (seq, index) = best.context("FORMAT: no signed staging release available")?;
+        Ok(Self {
+            client,
+            index,
             seq,
             auth,
         })
