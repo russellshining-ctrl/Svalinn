@@ -49,12 +49,22 @@ jobs:
           umask 077
           cargo test --locked -p edr-ipc --test loopback
           python3 tests/m2_approval_e2e.py target/debug/svalinn${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Install Linux test-only providers and virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y lsof nftables iproute2 iputils-ping xvfb xauth python3-tk
+          echo "SV_TK=/usr/bin/python3" >> "$GITHUB_ENV"
+      - name: Select native Tk for macOS desktop acceptance
+        if: runner.os == 'macOS'
+        run: |
+          brew install python-tk@3.13
+          echo "SV_TK=$(brew --prefix python@3.13)/bin/python3.13" >> "$GITHUB_ENV"
       - name: Build and check the desktop console archive (offline)
         shell: bash
         run: |
           python3 scripts/build_console.py target/svalinn-console.pyz
           python3 target/svalinn-console.pyz --help
-          python3 tests/console_contract.py target/svalinn-console.pyz -v
+          "${SV_TK:-python3}" tests/console_contract.py target/svalinn-console.pyz -v
       - name: Verify cross-platform sensor and isolation contracts (no host changes)
         shell: bash
         run: python3 -B tests/platform_contract.py -v
@@ -62,14 +72,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tests/host_isolation_policy.ps1
-      - name: Install Linux test-only providers and virtual display
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y lsof nftables iproute2 iputils-ping xvfb xauth python3-tk
-      - name: Select native Tk for macOS desktop acceptance
-        if: runner.os == 'macOS'
-        run: |
-          brew install python-tk@3.13
-          echo "SV_TK=$(brew --prefix python@3.13)/bin/python3.13" >> "$GITHUB_ENV"
       - name: Exercise desktop approvals, scans and forensics on each native OS
         shell: bash
         run: |

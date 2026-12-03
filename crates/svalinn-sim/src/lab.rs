@@ -53,6 +53,14 @@ fn plain(meta: &fs::Metadata) -> bool {
         !meta.file_type().is_symlink()
     }
 }
+// Explicitly end the lock on scope exit. On Unix a concurrent fork can hold
+// another reference to the same open file description until exec/exit.
+pub(crate) struct LabGuard(File);
+impl Drop for LabGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 pub struct Lab {
     path: PathBuf,
     dir: File,
@@ -230,17 +238,18 @@ impl Lab {
         lab.create(OWNER, OWNER_BODY)?;
         Ok(lab)
     }
-    pub fn acquire(&self) -> Result<File> {
+    pub(crate) fn acquire(&self) -> Result<LabGuard> {
         let f = self.file(OWNER, false).map_err(|_| violation())?;
         f.try_lock()
             .map_err(|_| anyhow::anyhow!("SandboxViolation: lab busy"))?;
+        let guard = LabGuard(f);
         let mut actual = Vec::new();
-        (&f).take(128).read_to_end(&mut actual)?;
+        (&guard.0).take(128).read_to_end(&mut actual)?;
         ensure!(
             actual.strip_prefix(MAGIC) == Some(OWNER_BODY),
             "SandboxViolation: invalid owner marker"
         );
-        Ok(f)
+        Ok(guard)
     }
     pub fn create(&self, name: &str, body: &[u8]) -> Result<()> {
         ensure!(

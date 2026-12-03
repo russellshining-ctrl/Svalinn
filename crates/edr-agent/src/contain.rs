@@ -365,23 +365,21 @@ mod tests {
     }
     #[test]
     fn timeout_retains_already_written_stderr() {
-        #[cfg(windows)]
-        let cmd = {
-            let mut c = std::process::Command::new("powershell.exe");
-            c.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::Error.WriteLine('before-timeout');Start-Sleep -Seconds 20",
-            ]);
-            c
-        };
-        #[cfg(not(windows))]
-        let cmd = {
-            let mut c = std::process::Command::new("/bin/sh");
-            c.args(["-c", "echo before-timeout >&2; exec sleep 20"]);
-            c
-        };
+        // Start the tiny test executable rather than racing cold PowerShell startup
+        // against the deadline. No grandchild inherits the stderr pipe.
+        const CHILD: &str = "SVALINN_TEST_TIMEOUT_HELPER";
+        if std::env::var_os(CHILD).is_some() {
+            eprintln!("before-timeout");
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            return;
+        }
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "contain::tests::timeout_retains_already_written_stderr",
+            "--nocapture",
+        ])
+        .env(CHILD, "1");
         let e = run_helper(cmd, "test", "probe", std::time::Duration::from_secs(4))
             .unwrap_err()
             .to_string();
