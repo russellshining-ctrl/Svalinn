@@ -125,7 +125,11 @@ pub async fn verify(
     let after = snapshot(socket).await?;
     ensure!(
         before.drops == after.drops && after.watermark >= before.watermark,
-        "inconclusive: telemetry loss or reset"
+        "inconclusive: telemetry loss or reset (drops {} -> {}, watermark {} -> {})",
+        before.drops,
+        after.drops,
+        before.watermark,
+        after.watermark
     );
     ensure!(
         before.session.is_some() && before.session == after.session,

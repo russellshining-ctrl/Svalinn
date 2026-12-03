@@ -85,7 +85,9 @@ with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as tmp
             rejected_journal = journal.parent / f"{rejected}.jsonl"
             prefix = rejected_journal.read_bytes().splitlines(keepends=True)[0]
             rejected_journal.write_bytes(prefix)
-            run("proposals", error="AUDIT_TAMPER_DETECTED")
+            # Listing touches only active streams; directly accessing the truncated
+            # terminal stream must still fail closed, as must startup verification.
+            assert not run("proposals")["items"]
             run("approve", rejected, error="AUDIT_TAMPER_DETECTED")
             assert rejected_journal.read_bytes() == prefix
             assert (root / "reject.txt").read_bytes() == marker and not (vault / rejected).exists()
@@ -100,7 +102,9 @@ with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as tmp
     restart = subprocess.run([*cli, "daemon", root, "--quarantine", vault, "--seconds", "2"],
                              capture_output=True, env=daemon_env, timeout=15)
     assert restart.returncode and b"AUDIT_TAMPER_DETECTED" in restart.stderr, restart
-    print("PASS: truncated signed stream refused on IPC list/approve and at daemon restart")
+    assert rejected_journal.read_bytes() == prefix
+    assert (root / "reject.txt").read_bytes() == marker and not (vault / rejected).exists()
+    print("PASS: terminal stream not listed; direct approval and daemon restart detect truncation")
     run("restore", root, "--vault", vault, approved)
     assert p.read_bytes() == marker
     print("PASS: expiry without client, drift, rejection, approved execution, replay denial, restore", hashlib.sha256(marker).hexdigest())

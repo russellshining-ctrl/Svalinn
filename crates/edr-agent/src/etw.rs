@@ -116,39 +116,50 @@ enum Event {
     Network(u32, String),
     Script(u32),
 }
+#[derive(Default)]
+struct GapCounts {
+    process: AtomicU64,
+    network: AtomicU64,
+    registry: AtomicU64,
+    unnamed_registry: AtomicU64,
+    timestamp: AtomicU64,
+    queue: AtomicU64,
+}
 #[derive(Clone)]
 struct Sink(
     SyncSender<(u64, Event)>,
-    Arc<AtomicU64>,
+    Arc<GapCounts>,
     Option<Arc<AtomicU64>>,
 );
 impl Sink {
-    fn gap(&self) {
+    fn gap(&self, reason: &AtomicU64) {
         if let Some(t) = &self.2 {
             t.fetch_add(1, Ordering::Relaxed);
         }
-        self.1.fetch_add(1, Ordering::Relaxed);
+        reason.fetch_add(1, Ordering::Relaxed);
     }
     fn send(&self, r: &EventRecord, e: Event) {
         let Ok(ticks) = u64::try_from(r.raw_timestamp()) else {
-            return self.gap();
+            return self.gap(&self.1.timestamp);
         };
-        if unix_secs(ticks).is_none() || self.0.try_send((ticks, e)).is_err() {
-            self.gap()
+        if unix_secs(ticks).is_none() {
+            self.gap(&self.1.timestamp)
+        } else if self.0.try_send((ticks, e)).is_err() {
+            self.gap(&self.1.queue)
         }
     }
 }
 pub struct Sensor {
     _trace: UserTrace,
     rx: Receiver<(u64, Event)>,
-    gaps: Arc<AtomicU64>,
+    gaps: Arc<GapCounts>,
     ended: Receiver<String>,
     reported_end: bool,
 }
 impl Sensor {
     pub fn start(counter: Option<Arc<AtomicU64>>) -> Result<Self> {
         let (tx, rx) = sync_channel(256);
-        let gaps = Arc::new(AtomicU64::new(0));
+        let gaps = Arc::new(GapCounts::default());
         let sink = Sink(tx, gaps.clone(), counter);
         let proc = sink.clone();
         let process = Provider::by_guid("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716")
@@ -158,7 +169,7 @@ impl Sensor {
                     return;
                 }
                 let Ok(s) = l.event_schema(r) else {
-                    return proc.gap();
+                    return proc.gap(&proc.1.process);
                 };
                 let p = Parser::create(r, &s);
                 match (
@@ -170,7 +181,7 @@ impl Sensor {
                         let create_time = p.try_parse::<u64>("CreateTime").ok().filter(|b| *b > 0);
                         proc.send(r, Event::Process(id, parent, path, create_time))
                     }
-                    _ => proc.gap(),
+                    _ => proc.gap(&proc.1.process),
                 }
             })
             .build();
@@ -182,7 +193,7 @@ impl Sensor {
                     return;
                 }
                 let Ok(s) = l.event_schema(r) else {
-                    return ns.gap();
+                    return ns.gap(&ns.1.network);
                 };
                 let p = Parser::create(r, &s);
                 if let (Ok(pid), Ok(ip), Ok(port)) = (
@@ -198,7 +209,7 @@ impl Sensor {
                         ),
                     )
                 } else {
-                    ns.gap()
+                    ns.gap(&ns.1.network)
                 }
             })
             .build();
@@ -216,21 +227,21 @@ impl Sensor {
                     return;
                 }
                 let Ok(s) = l.event_schema(r) else {
-                    return sink.gap();
+                    return sink.gap(&sink.1.registry);
                 };
                 let p = Parser::create(r, &s);
                 match (
                     p.try_parse::<u32>("Status"),
                     p.try_parse::<String>("KeyName"),
                 ) {
-                    (Ok(0), Ok(k)) if k.is_empty() => sink.gap(),
+                    (Ok(0), Ok(k)) if k.is_empty() => sink.gap(&sink.1.unnamed_registry),
                     (Ok(0), Ok(k)) => {
                         if let Some(key) = run_key(&k) {
                             sink.send(r, Event::Registry(key, r.event_id(), r.process_id()));
                         }
                     }
                     (Ok(_), Ok(_)) => (),
-                    _ => sink.gap(),
+                    _ => sink.gap(&sink.1.registry),
                 }
             })
             .build();
@@ -279,9 +290,31 @@ impl Sensor {
             }
             log.emit(json!({"event":"sensor_degraded","source":"etw","reason":reason,"code":"ETW_SESSION_ENDED","registry_coverage":false,"fallback":"process_poll_and_file_notifications"}))?
         }
-        let n = self.gaps.swap(0, Ordering::Relaxed);
+        let take = |c: &AtomicU64| c.swap(0, Ordering::Relaxed);
+        let g = &self.gaps;
+        let counts = [
+            take(&g.process),
+            take(&g.network),
+            take(&g.registry),
+            take(&g.unnamed_registry),
+            take(&g.timestamp),
+            take(&g.queue),
+        ];
+        let n: u64 = counts.iter().sum();
         if n != 0 {
-            log.emit(json!({"event":"coverage_gap","source":"etw","code":"ETW_COVERAGE_GAP","dropped_or_unparsed":n}))?
+            let [
+                process,
+                network,
+                registry,
+                unnamed_registry,
+                timestamp,
+                queue,
+            ] = counts;
+            log.emit(
+                json!({"event":"coverage_gap","source":"etw","code":"ETW_COVERAGE_GAP",
+                "dropped_or_unparsed":n,"process":process,"network":network,"registry":registry,
+                "unnamed_registry":unnamed_registry,"timestamp":timestamp,"queue":queue}),
+            )?
         }
         for (ticks, e) in self.rx.try_iter().take(128) {
             let Some(at) = unix_secs(ticks) else { continue };
