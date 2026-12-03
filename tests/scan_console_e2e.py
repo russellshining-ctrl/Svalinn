@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -127,7 +128,13 @@ with tempfile.TemporaryDirectory() as tmp:
         page.disable.invoke();wait(lambda:page.spec and not page.spec["schedule"]["enabled"])
         page.disable.invoke();wait(lambda:page.spec and page.spec["schedule"]["enabled"])
         win.destroy();win=None
-        child.kill();child.wait()
+        # SIGKILL leaves a Unix socket which a secure listener refuses to adopt.
+        if os.name == "nt":
+            child.kill()
+            child.wait(timeout=30)
+        else:
+            child.send_signal(signal.SIGINT)
+            assert child.wait(timeout=30) == 0
         # Simulate sleep deterministically: only the fixture daemon's persisted next due time is aged.
         cfg=store/"scan-schedules-v1.json";rows=json.loads(cfg.read_bytes())
         rows[0]["next_due"]=int(time.time())-180

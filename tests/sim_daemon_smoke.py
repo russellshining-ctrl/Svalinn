@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory() as d:
             assert {p.name: p.read_bytes() for p in lab.iterdir()} == saved
             assert not list(vault.iterdir())
         finally:
+            child.terminate()
+            child.wait(timeout=30)
             # Preserve bounded, non-payload sensor evidence even on a hosted runner.
             if log.is_file():
                 from collections import deque
@@ -99,11 +101,12 @@ with tempfile.TemporaryDirectory() as d:
                     gaps = deque(maxlen=12)
                     for line in events:
                         if line.endswith(b"\n"):
-                            event = json.loads(line)
+                            try:
+                                event = json.loads(line)
+                            except ValueError:
+                                continue
                             if event.get("event") in {"coverage_gap", "sensor_degraded", "sensor_started"}:
                                 gaps.append(event)
                     print("sensor coverage:", list(gaps), flush=True)
-            child.terminate()
-            child.wait(timeout=30)
             command(sim, "cleanup", "--sandbox", lab, expect=0)
     assert not lab.exists()

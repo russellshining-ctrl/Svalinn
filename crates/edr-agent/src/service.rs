@@ -954,6 +954,13 @@ impl Service {
         self.host.forensics.as_ref().map(|f| f.drops.clone())
     }
     #[cfg(windows)]
+    pub fn registry_gap_counter(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        self.host
+            .forensics
+            .as_ref()
+            .map(|f| f.unnamed_registry.clone())
+    }
+    #[cfg(windows)]
     pub fn set_etw_active(&self, value: bool) {
         if let Some(f) = &self.host.forensics {
             f.etw_active

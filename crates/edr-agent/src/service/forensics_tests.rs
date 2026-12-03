@@ -232,6 +232,30 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
         client(&store, Command::ListQuarantine { limit: 100 })?["items"],
         serde_json::json!([])
     );
+    #[cfg(windows)]
+    {
+        svc.registry_gap_counter()
+            .unwrap()
+            .fetch_add(3, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            client(&store, Command::GetSensorHealth {})?["dropped"],
+            before + 5
+        );
+        assert_eq!(
+            client(
+                &store,
+                Command::QueryTelemetry {
+                    before: i64::MAX,
+                    limit: 1
+                }
+            )?["dropped"],
+            before + 5
+        );
+        assert_eq!(
+            client(&store, Command::GetProcessEvidenceHealth {})?["dropped"],
+            before + 2
+        );
+    }
     // Real approved quarantine fixture; drill a scratch copy, then flip exactly one byte in the test vault.
     let path = root.join("fixture.txt");
     fs::write(&path, b"benign fixture")?;

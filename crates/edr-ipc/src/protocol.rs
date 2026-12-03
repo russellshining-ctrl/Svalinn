@@ -330,6 +330,7 @@ pub enum Reply {
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 pub enum Command {
     GetSensorHealth {},
+    GetProcessEvidenceHealth {},
     QueryTelemetry {
         before: i64,
         limit: u16,
@@ -413,6 +414,7 @@ impl Command {
                 | Self::GetAttackChain { .. }
                 | Self::SetIncidentFeedback { .. }
                 | Self::GetSensorHealth {}
+                | Self::GetProcessEvidenceHealth {}
                 | Self::GetRuleStats {}
                 | Self::GetHostIsolation {}
                 | Self::IsolateHostNetwork { .. }
@@ -436,6 +438,7 @@ impl Command {
                 (60..=3600).contains(auto_rollback_secs)
             }
             Self::GetSensorHealth {}
+            | Self::GetProcessEvidenceHealth {}
             | Self::GetRuleStats {}
             | Self::GetHostIsolation {}
             | Self::RestoreHostNetwork {}
@@ -472,7 +475,10 @@ impl Command {
                 })
         };
         match (self, r) {
-            (Self::GetSensorHealth {}, Reply::SensorHealth { session, .. }) => !session.is_nil(),
+            (
+                Self::GetSensorHealth {} | Self::GetProcessEvidenceHealth {},
+                Reply::SensorHealth { session, .. },
+            ) => !session.is_nil(),
             (Self::QueryTelemetry { before, limit }, Reply::Telemetry { rows, .. }) => {
                 rows_ok(rows, *before, *limit)
             }
@@ -647,6 +653,7 @@ pub(crate) fn decode(bytes: &[u8]) -> std::result::Result<(u64, Command), (Optio
             | "GetAttackChain"
             | "SetIncidentFeedback"
             | "GetSensorHealth"
+            | "GetProcessEvidenceHealth"
             | "GetRuleStats"
             | "GetHostIsolation"
             | "IsolateHostNetwork"

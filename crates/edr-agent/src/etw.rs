@@ -130,6 +130,7 @@ struct Sink(
     SyncSender<(u64, Event)>,
     Arc<GapCounts>,
     Option<Arc<AtomicU64>>,
+    Option<Arc<AtomicU64>>,
 );
 impl Sink {
     fn gap(&self, reason: &AtomicU64) {
@@ -157,10 +158,13 @@ pub struct Sensor {
     reported_end: bool,
 }
 impl Sensor {
-    pub fn start(counter: Option<Arc<AtomicU64>>) -> Result<Self> {
+    pub fn start(
+        counter: Option<Arc<AtomicU64>>,
+        unnamed_registry: Option<Arc<AtomicU64>>,
+    ) -> Result<Self> {
         let (tx, rx) = sync_channel(256);
         let gaps = Arc::new(GapCounts::default());
-        let sink = Sink(tx, gaps.clone(), counter);
+        let sink = Sink(tx, gaps.clone(), counter, unnamed_registry);
         let proc = sink.clone();
         let process = Provider::by_guid("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716")
             .any(0x10)
@@ -234,7 +238,14 @@ impl Sensor {
                     p.try_parse::<u32>("Status"),
                     p.try_parse::<String>("KeyName"),
                 ) {
-                    (Ok(0), Ok(k)) if k.is_empty() => sink.gap(&sink.1.unnamed_registry),
+                    (Ok(0), Ok(k)) if k.is_empty() => {
+                        // The provider delivered a registry write but omitted its key
+                        // name. Registry coverage is incomplete, not process coverage.
+                        sink.1.unnamed_registry.fetch_add(1, Ordering::Relaxed);
+                        if let Some(counter) = &sink.3 {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     (Ok(0), Ok(k)) => {
                         if let Some(key) = run_key(&k) {
                             sink.send(r, Event::Registry(key, r.event_id(), r.process_id()));

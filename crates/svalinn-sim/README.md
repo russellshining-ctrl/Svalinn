@@ -83,3 +83,7 @@ python -B tests/sim_daemon_smoke.py target/debug/svalinn.exe target/debug/svalin
 ```
 
 The positive gate requires an observed kernel-signalled process exit matching the launched PID and birth token in a daemon timeline. A process snapshot alone, a refusal or a missing event fails. The second gate requires a nonzero verifier result for the inert fileless fixture. Neither gate certifies PowerShell script-block or TCP ETW coverage.
+
+### Windows verifier coverage
+
+Global sensor health and telemetry queries count unnamed registry writes as a coverage gap: without a key name the daemon cannot determine whether a startup key changed. For the native-process and fileless-lolbin checks only, `GetProcessEvidenceHealth` excludes exactly those delivered-but-unnamed registry events. Registry observations cannot supply evidence to these checks. Session changes, shared queue/storage loss and other sensor gaps still invalidate the result. A native positive must match `win32_process_exit`, the runner PID, its OS birth token, image and time window; a fixture or unrelated process cannot satisfy it.

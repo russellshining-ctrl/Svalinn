@@ -33,6 +33,8 @@ pub struct Base {
     session: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     etw_active: Option<bool>,
+    #[serde(default)]
+    process_scope: bool,
     watermark: i64,
     drops: u64,
     quarantine: BTreeSet<Uuid>,
@@ -43,13 +45,23 @@ pub struct Base {
 async fn ask(e: &Endpoint, cmd: Command) -> Result<Reply> {
     Ok(edr_ipc::call(e, 1, &cmd).await?)
 }
-pub async fn snapshot(socket: &str) -> Result<Base> {
+pub fn process_scope(scenario: Scenario) -> bool {
+    cfg!(windows) && matches!(scenario, Scenario::NativeProcess | Scenario::FilelessLolbin)
+}
+fn health(scoped: bool) -> Command {
+    if scoped {
+        Command::GetProcessEvidenceHealth {}
+    } else {
+        Command::GetSensorHealth {}
+    }
+}
+pub async fn snapshot(socket: &str, scoped: bool) -> Result<Base> {
     let e = endpoint(socket)?;
     let Reply::SensorHealth {
         dropped: health_drops,
         session,
         etw_active,
-    } = ask(&e, Command::GetSensorHealth {}).await?
+    } = ask(&e, health(scoped)).await?
     else {
         bail!("inconclusive: missing daemon health")
     };
@@ -65,7 +77,11 @@ pub async fn snapshot(socket: &str) -> Result<Base> {
         bail!("unexpected telemetry reply")
     };
     ensure!(
-        health_drops == dropped,
+        if scoped {
+            health_drops <= dropped
+        } else {
+            health_drops == dropped
+        },
         "inconclusive: telemetry loss during snapshot"
     );
     let Reply::Quarantine { items: q } = ask(&e, Command::ListQuarantine { limit: 100 }).await?
@@ -95,7 +111,8 @@ pub async fn snapshot(socket: &str) -> Result<Base> {
         session: Some(session),
         etw_active,
         watermark: rows.first().map_or(0, |r| r.seq),
-        drops: dropped,
+        process_scope: scoped,
+        drops: health_drops,
         quarantine: q.into_iter().map(|i| i.quarantine_id).collect(),
         host: (state, lease_until),
         reviews: p
@@ -105,6 +122,22 @@ pub async fn snapshot(socket: &str) -> Result<Base> {
             .collect(),
         pending: p.into_iter().map(|p| p.proposal_id).collect(),
     })
+}
+
+async fn stable_health(e: &Endpoint, before: &Base, active: Option<bool>) -> Result<()> {
+    let Reply::SensorHealth {
+        dropped: health_drops,
+        session,
+        etw_active,
+    } = ask(e, health(before.process_scope)).await?
+    else {
+        bail!("missing sensor health")
+    };
+    ensure!(
+        health_drops == before.drops && Some(session) == before.session && etw_active == active,
+        "inconclusive: sensor session or coverage changed"
+    );
+    Ok(())
 }
 
 pub async fn verify(
@@ -122,7 +155,12 @@ pub async fn verify(
         before.socket == socket && expected > 0 && expected < 100,
         "endpoint mismatch or expected count outside 1..99"
     );
-    let after = snapshot(socket).await?;
+    let scoped = before.process_scope;
+    ensure!(
+        !scoped || process_scope(r.scenario),
+        "invalid evidence scope for scenario"
+    );
+    let after = snapshot(socket, scoped).await?;
     ensure!(
         before.drops == after.drops && after.watermark >= before.watermark,
         "inconclusive: telemetry loss or reset (drops {} -> {}, watermark {} -> {})",
@@ -173,7 +211,13 @@ pub async fn verify(
             bail!("unexpected telemetry reply")
         };
         ensure!(
-            dropped == before.drops,
+            // Pages expose the global total. For a process-only receipt the
+            // final same-session scoped health check brackets every page read.
+            if scoped {
+                dropped >= before.drops
+            } else {
+                dropped == before.drops
+            },
             "telemetry lost during verification"
         );
         if rows.is_empty() {
@@ -192,6 +236,9 @@ pub async fn verify(
                 break;
             }
             let o = row.observation;
+            if scoped && o.kind == Kind::Config {
+                continue;
+            }
             let upper = if r.scenario == Scenario::NativeProcess {
                 end.saturating_add(5)
             } else {
@@ -221,6 +268,8 @@ pub async fn verify(
         drained,
         "inconclusive: query budget or retention boundary reached"
     );
+    // Do not report absence as a clean refusal if coverage changed while paging.
+    stable_health(&e, before, after.etw_active).await?;
     let root = (r.pid, birth);
     let mut lineage = BTreeSet::from([root]);
     let mut queue = vec![root];
@@ -290,22 +339,9 @@ pub async fn verify(
             "new Pending proposals do not correspond one-to-one with incidents"
         );
     }
-    let Reply::SensorHealth {
-        dropped: health_drops,
-        session,
-        etw_active,
-    } = ask(&e, Command::GetSensorHealth {}).await?
-    else {
-        bail!("missing sensor health")
-    };
-    ensure!(
-        health_drops == before.drops
-            && Some(session) == before.session
-            && etw_active == after.etw_active,
-        "inconclusive: sensor session or coverage changed"
-    );
+    stable_health(&e, before, after.etw_active).await?;
     Ok(
-        serde_json::json!({"ok":true,"matched_observations":samples,"sources":sources,"pid":r.pid,"instance":birth,"etw_active":after.etw_active,"incidents":observed,"canary_contents":"unchanged","host_and_vault_snapshots_checked":zero,"coalescing_checked":r.scenario.burst()}),
+        serde_json::json!({"ok":true,"coverage_scope":if scoped { "process-evidence" } else { "all" },"matched_observations":samples,"sources":sources,"pid":r.pid,"instance":birth,"etw_active":after.etw_active,"incidents":observed,"canary_contents":"unchanged","host_and_vault_snapshots_checked":zero,"coalescing_checked":r.scenario.burst()}),
     )
 }
 

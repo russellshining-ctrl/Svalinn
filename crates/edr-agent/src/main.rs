@@ -307,7 +307,10 @@ fn watch(
     let rules = RuleSet::builtin()?;
     #[cfg(windows)]
     let mut etw = if deep {
-        match etw::Sensor::start(service.as_ref().and_then(|s| s.sensor_counter())) {
+        match etw::Sensor::start(
+            service.as_ref().and_then(|s| s.sensor_counter()),
+            service.as_ref().and_then(|s| s.registry_gap_counter()),
+        ) {
             Ok(sensor) => {
                 if let Some(s) = &service {
                     s.set_etw_active(true);

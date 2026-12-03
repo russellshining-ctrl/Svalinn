@@ -19,6 +19,9 @@ pub(super) struct Forensics {
     pub db: Mutex<Store>,
     tx: mpsc::SyncSender<Option<Observation>>,
     pub drops: Arc<AtomicU64>,
+    // Keep key-name-only registry gaps disjoint from all transport, queue,
+    // storage and other sensor failures. Global health still counts both.
+    pub unnamed_registry: Arc<AtomicU64>,
     pub etw_active: std::sync::atomic::AtomicBool,
     session: Uuid,
     pub dir: PathBuf,
@@ -80,6 +83,7 @@ impl Forensics {
                 drill: Mutex::new(("NotRun".into(), 0, 0)),
                 tx,
                 drops: Arc::default(),
+                unnamed_registry: Arc::default(),
                 etw_active: false.into(),
                 session: Uuid::new_v4(),
                 dir,
@@ -131,15 +135,23 @@ impl Forensics {
                 })
                 .collect())
         };
+        let shared = self.drops.load(Ordering::Relaxed);
+        let total = shared.saturating_add(self.unnamed_registry.load(Ordering::Relaxed));
         Ok(match c {
-            Command::GetSensorHealth {} => Reply::SensorHealth {
-                dropped: self.drops.load(Ordering::Relaxed),
-                session: self.session,
-                etw_active: cfg!(windows).then(|| self.etw_active.load(Ordering::Relaxed)),
-            },
+            Command::GetSensorHealth {} | Command::GetProcessEvidenceHealth {} => {
+                Reply::SensorHealth {
+                    dropped: if matches!(c, Command::GetProcessEvidenceHealth {}) {
+                        shared
+                    } else {
+                        total
+                    },
+                    session: self.session,
+                    etw_active: cfg!(windows).then(|| self.etw_active.load(Ordering::Relaxed)),
+                }
+            }
             Command::QueryTelemetry { before, limit } => Reply::Telemetry {
                 rows: rows(db, None, *before, *limit)?,
-                dropped: self.drops.load(Ordering::Relaxed),
+                dropped: total,
             },
             Command::GetAttackChain {
                 before,

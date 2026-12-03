@@ -157,7 +157,7 @@ async fn execute(cmd: Cmd) -> Result<serde_json::Value> {
                 "no live fixture for this scenario"
             );
             let baseline = match ipc_socket {
-                Some(s) => Some(verify::snapshot(&s).await?),
+                Some(s) => Some(verify::snapshot(&s, verify::process_scope(scenario)).await?),
                 None => None,
             };
             let lab = if Lab::absent(&sandbox)? {

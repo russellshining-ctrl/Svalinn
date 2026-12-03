@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -97,8 +98,11 @@ with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as tmp
             raise
         finally:
             if child.poll() is None:
-                child.kill()
-                child.wait()
+                if os.name == "nt":
+                    child.kill()
+                else:
+                    child.send_signal(signal.SIGINT)
+                child.wait(timeout=30)
     restart = subprocess.run([*cli, "daemon", root, "--quarantine", vault, "--seconds", "2"],
                              capture_output=True, env=daemon_env, timeout=15)
     assert restart.returncode and b"AUDIT_TAMPER_DETECTED" in restart.stderr, restart
