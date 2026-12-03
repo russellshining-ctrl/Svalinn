@@ -70,6 +70,10 @@ pub async fn snapshot(socket: &str, scoped: bool) -> Result<Base> {
         Command::QueryTelemetry {
             before: i64::MAX,
             limit: 1,
+            from_ts: None,
+            to_ts: None,
+            pid: None,
+            keyword: None,
         },
     )
     .await?
@@ -204,6 +208,10 @@ pub async fn verify(
             Command::QueryTelemetry {
                 before: cursor,
                 limit: 100,
+                from_ts: None,
+                to_ts: None,
+                pid: None,
+                keyword: None,
             },
         )
         .await?

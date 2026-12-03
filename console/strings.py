@@ -209,6 +209,27 @@ SERVICE_ERRORS = {
 for lang, catalog in CAT.items():
     catalog.update(zip(SERVICE_KEYS, SERVICE_ERRORS[lang], strict=True))
 KEYS += list(SERVICE_KEYS)
+MARK_FP = {
+    "en": "Also mark as false positive (records feedback; never modifies rules automatically)",
+    "zh-Hant": "同時標記為誤報（記錄回饋，不會自動修改偵測規則）",
+    "zh-Hans": "同时标记为误报（记录反馈，不会自动修改检测规则）",
+    "ja": "誤検知として記録する（フィードバックのみ記録し、ルールは自動変更しません）",
+    "ko": "오탐으로 함께 표시(피드백만 기록하며 규칙을 자동 변경하지 않음)",
+    "de": "Zusätzlich als Fehlalarm markieren (nur Feedback, keine Regeländerung)",
+    "fr": "Marquer aussi comme faux positif (journalise l’avis sans modifier les règles)",
+    "es": "Marcar también como falso positivo (registra el aviso sin cambiar reglas)",
+    "it": "Segna anche come falso positivo (registra il feedback senza cambiare regole)",
+    "pt-BR": "Marcar também como falso positivo (registra retorno sem alterar regras)",
+    "nl": "Ook markeren als vals-positief (slaat feedback op zonder regels te wijzigen)",
+    "pl": "Oznacz też jako fałszywy alarm (zapisuje opinię bez zmiany reguł)",
+    "sv": "Markera även som falsklarm (sparar återkoppling utan att ändra regler)",
+    "tr": "Yanlış pozitif olarak da işaretle (yalnızca geri bildirim kaydeder)",
+    "uk": "Також позначити як хибне спрацювання (лише відгук, без зміни правил)",
+    "id": "Tandai juga sebagai positif palsu (hanya mencatat umpan balik)",
+}
+for lang, catalog in CAT.items():
+    catalog["mark_fp"] = MARK_FP[lang]
+KEYS.append("mark_fp")
 ERROR = {
     "EXECUTION_FAILED": "action_failed", "INTERNAL_ERROR": "internal_error",
     "IPC_INVALID_PARAMS": "invalid_params", "NETWORK_BUSY": "network_busy",

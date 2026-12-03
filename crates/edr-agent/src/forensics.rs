@@ -5,7 +5,7 @@ use edr_behavior::chain::{AllowContext, Observation, risk, tactic};
 use edr_ipc::{Code, Command, Incident, Reply, TelemetryRow};
 use edr_telemetry::Store;
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
@@ -35,25 +35,33 @@ fn envnum<T: std::str::FromStr>(key: &str, default: T) -> Result<T> {
         Err(e) => Err(e.into()),
     }
 }
+const ALLOW_BYTES: usize = 16 * 1024;
+fn read_allow(p: &Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => {
+            ensure!(
+                super::vault::plain(p)?.is_file(),
+                "invalid allow context file"
+            );
+            let mut bytes = vec![];
+            std::fs::File::open(p)?
+                .take(ALLOW_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= ALLOW_BYTES, "allow list too large");
+            Ok(Some(bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
 impl Forensics {
     pub fn open(root: &Path) -> Result<(Self, mpsc::Receiver<Option<Observation>>)> {
         let dir = root.join("forensics-v1");
         edr_approval::private_directory(&dir)?;
-        let p = dir.join("allow.json");
-        let allow: Vec<AllowContext> = match std::fs::symlink_metadata(&p) {
-            Ok(_) => {
-                ensure!(
-                    super::vault::plain(&p)?.is_file(),
-                    "invalid allow context file"
-                );
-                let mut b = vec![];
-                std::fs::File::open(p)?.take(16385).read_to_end(&mut b)?;
-                ensure!(b.len() <= 16384, "allow list too large");
-                serde_json::from_slice(&b)?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-            Err(e) => return Err(e.into()),
-        };
+        let allow = read_allow(&dir.join("allow.json"))?
+            .map(|b| serde_json::from_slice(&b))
+            .transpose()?
+            .unwrap_or_default();
         for name in [
             "events.sqlite",
             "events.sqlite-journal",
@@ -110,6 +118,32 @@ impl Forensics {
             dwell_secs: db.dwell(id)?,
         })
     }
+    pub fn allow_binding(&self, target: &str) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let existing = read_allow(&self.dir.join("allow.json"))?.unwrap_or_default();
+        let mut h = Sha256::new();
+        h.update(b"allowlist-v1\0");
+        h.update(&existing);
+        h.update(b"\0");
+        h.update(target.as_bytes());
+        Ok(format!("{:x}", h.finalize()))
+    }
+    pub fn apply_allow(&self, ctx: AllowContext) -> Result<()> {
+        ensure!(ctx.valid(), "invalid allowlist context");
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("telemetry lock unavailable"))?;
+        db.update_allow(ctx, |entries| {
+            let bytes = serde_json::to_vec(entries)?;
+            ensure!(bytes.len() <= ALLOW_BYTES, "allow list too large");
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+            tmp.write_all(&bytes)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(self.dir.join("allow.json"))?;
+            Ok(())
+        })
+    }
     pub fn query(&self, c: &Command) -> edr_ipc::Result<Reply> {
         let mut db = self.db.lock().map_err(|_| Code::IpcUnavailable)?;
         self.query_locked(c, &mut db).map_err(|e| {
@@ -149,8 +183,32 @@ impl Forensics {
                     etw_active: cfg!(windows).then(|| self.etw_active.load(Ordering::Relaxed)),
                 }
             }
-            Command::QueryTelemetry { before, limit } => Reply::Telemetry {
-                rows: rows(db, None, *before, *limit)?,
+            Command::QueryTelemetry {
+                before,
+                limit,
+                from_ts,
+                to_ts,
+                pid,
+                keyword,
+            } => Reply::Telemetry {
+                rows: db
+                    .query_filtered(
+                        None,
+                        *before,
+                        *limit,
+                        *from_ts,
+                        *to_ts,
+                        *pid,
+                        keyword.as_deref(),
+                    )?
+                    .into_iter()
+                    .map(|(seq, incident_id, observation)| TelemetryRow {
+                        seq,
+                        incident_id,
+                        tactic: tactic(&observation.technique).into(),
+                        observation,
+                    })
+                    .collect(),
                 dropped: total,
             },
             Command::GetAttackChain {
@@ -220,22 +278,111 @@ pub(super) fn consume(host: Weak<Host>, rx: mpsc::Receiver<Option<Observation>>)
             ledger_checked = Instant::now();
         }
         if let Ok(Some(e)) = e {
-            let stored = f.db.lock().ok().and_then(|mut db| db.append(&e, now).ok());
-            match stored {
-                Some((id, true)) if !seen.contains(&id) => match h.incident_proposal(id, &e) {
-                    Ok(()) => {
-                        if seen.len() >= 8192 {
-                            seen.clear()
-                        }
-                        seen.insert(id);
+            let mut batch = vec![e];
+            let mut stopping = false;
+            while batch.len() < edr_telemetry::WRITE_BATCH {
+                match rx.try_recv() {
+                    Ok(Some(next)) => batch.push(next),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                        stopping = true;
+                        break;
                     }
-                    Err(error) => eprintln!("incident proposal: {error}"),
-                },
-                None => {
-                    f.drops.fetch_add(1, Ordering::Relaxed);
                 }
-                _ => (),
+            }
+            let stored =
+                f.db.lock()
+                    .ok()
+                    .map(|mut db| db.append_batch(&batch, chrono::Utc::now().timestamp()));
+            if let Some(results) = stored {
+                for (e, result) in batch.iter().zip(results) {
+                    match result {
+                        Ok((id, true)) if !seen.contains(&id) => match h.incident_proposal(id, e) {
+                            Ok(()) => {
+                                if seen.len() >= 8192 {
+                                    seen.clear()
+                                }
+                                seen.insert(id);
+                            }
+                            Err(error) => eprintln!("incident proposal: {error}"),
+                        },
+                        Err(_) => {
+                            f.drops.fetch_add(1, Ordering::Relaxed);
+                        }
+                        _ => (),
+                    }
+                }
+            } else {
+                f.drops.fetch_add(batch.len() as u64, Ordering::Relaxed);
+            }
+            if stopping {
+                break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod allow_tests {
+    use super::*;
+    use std::fs;
+
+    fn ctx(i: usize) -> AllowContext {
+        AllowContext {
+            source: "fixture".into(),
+            image: "i".repeat(128),
+            parent: "p".repeat(128),
+            rule: format!("RULE_{i}"),
+        }
+    }
+
+    #[test]
+    fn failed_persist_does_not_publish_and_retry_survives_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (f, _) = Forensics::open(tmp.path())?;
+        let path = f.dir.join("allow.json");
+        // Force the real atomic replacement to fail on all platforms without relying on ACLs.
+        fs::create_dir(&path)?;
+        assert!(f.apply_allow(ctx(0)).is_err());
+        assert!(f.db.lock().unwrap().allow_entries().is_empty());
+        assert!(path.is_dir());
+        fs::remove_dir(&path)?;
+        f.apply_allow(ctx(0))?;
+        drop(f);
+        let (f, _) = Forensics::open(tmp.path())?;
+        assert_eq!(f.db.lock().unwrap().allow_entries(), &[ctx(0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn oversize_update_preserves_binding_memory_and_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (f, _) = Forensics::open(tmp.path())?;
+        let path = f.dir.join("allow.json");
+        drop(f);
+        let mut rules = Vec::new();
+        let next = loop {
+            rules.push(ctx(rules.len()));
+            if serde_json::to_vec(&rules)?.len() > ALLOW_BYTES {
+                break rules.pop().unwrap();
+            }
+        };
+        let before = serde_json::to_vec(&rules)?;
+        fs::write(&path, &before)?;
+        let (f, _) = Forensics::open(tmp.path())?;
+        let binding = f.allow_binding("fixture")?;
+        assert!(
+            f.apply_allow(next)
+                .unwrap_err()
+                .to_string()
+                .contains("too large")
+        );
+        assert_eq!(f.db.lock().unwrap().allow_entries(), &rules);
+        assert_eq!(fs::read(&path)?, before);
+        assert_eq!(f.allow_binding("fixture")?, binding);
+        drop(f);
+        let (f, _) = Forensics::open(tmp.path())?;
+        assert_eq!(f.db.lock().unwrap().allow_entries(), &rules);
+        Ok(())
     }
 }

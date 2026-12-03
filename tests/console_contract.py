@@ -182,6 +182,13 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.agent.intel("UnknownMethod")
 
+    def test_reject_with_false_positive_flag(self):
+        proc = subprocess.CompletedProcess([], 0, json.dumps({"code": "PROPOSAL_REJECTED", "proposal_id": self.pid}).encode(), b"")
+        with patch("bridge.subprocess.run", return_value=proc) as run:
+            self.assertEqual(self.agent.call("reject", self.pid, false_positive=True), "PROPOSAL_REJECTED")
+            cmd = run.call_args[0][0]
+            self.assertIn("--false-positive", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -267,11 +267,7 @@ pub(crate) fn execute_update(
     };
     match edr_updater::install(store, &src, &key, validator) {
         Ok(_snap) => Ok(UpdateOutcome::Updated),
-        Err(err)
-            if err
-                .to_string()
-                .contains("ROLLBACK: non-increasing sequence") =>
-        {
+        Err(err) if err.to_string().contains("ROLLBACK: already at sequence") => {
             Ok(UpdateOutcome::UpToDate)
         }
         Err(err) => Err(err),

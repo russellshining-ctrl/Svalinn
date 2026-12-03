@@ -97,6 +97,8 @@ enum Cmd {
     },
     Reject {
         id: uuid::Uuid,
+        #[arg(long)]
+        false_positive: bool,
     },
     /// Stop the watcher before restoring; existing destinations are never overwritten.
     Restore {
@@ -262,11 +264,19 @@ fn run() -> Result<()> {
             &cli.store,
             edr_ipc::Command::ApproveProposal { proposal_id: id },
         )?)?,
-        Cmd::Reject { id } => log.emit(service::client(
+        Cmd::Reject { id, false_positive } => log.emit(service::client(
             &cli.store,
-            edr_ipc::Command::RejectProposal {
-                proposal_id: id,
-                reason: "Operator rejected.".into(),
+            if false_positive {
+                edr_ipc::Command::RejectProposalWithFeedback {
+                    proposal_id: id,
+                    reason: "Operator rejected (marked as false positive).".into(),
+                    mark_as_false_positive: true,
+                }
+            } else {
+                edr_ipc::Command::RejectProposal {
+                    proposal_id: id,
+                    reason: "Operator rejected.".into(),
+                }
             },
         )?)?,
         Cmd::Daemon {
@@ -608,6 +618,15 @@ fn behavior_pid(
             | BehaviorEvent::SensitivePathAccess {
                 pid, process_name, ..
             } => (Kind::File, *pid, 0, process_name.as_str(), ""),
+            BehaviorEvent::DnsQuery {
+                pid, process_name, ..
+            }
+            | BehaviorEvent::NetworkConnect {
+                pid, process_name, ..
+            } => (Kind::Network, *pid, 0, process_name.as_str(), ""),
+            BehaviorEvent::ImageLoad {
+                pid, process_name, ..
+            } => (Kind::Process, *pid, 0, process_name.as_str(), ""),
         };
         // Do not truncate process identity into an allowlisted basename.
         let clean = |s: &str| {
@@ -631,6 +650,15 @@ fn behavior_pid(
                 BehaviorEvent::PersistenceChange { target, detail, .. } => {
                     format!("{} {}", detail, target).chars().take(115).collect()
                 }
+                BehaviorEvent::DnsQuery { query_name, .. } => {
+                    format!("dns {}", query_name).chars().take(115).collect()
+                }
+                BehaviorEvent::ImageLoad { image_loaded, .. } => {
+                    format!("dll {}", image_loaded).chars().take(115).collect()
+                }
+                BehaviorEvent::NetworkConnect {
+                    dest_ip, dest_port, ..
+                } => format!("{dest_ip}:{dest_port}").chars().take(115).collect(),
                 _ => String::new(),
             },
             rule: String::new(),
@@ -680,6 +708,12 @@ fn behavior_pid(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(""),
+                DnsQuery { query_name, .. } => query_name.as_str(),
+                ImageLoad { image_loaded, .. } => Path::new(image_loaded)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(image_loaded.as_str()),
+                NetworkConnect { dest_ip, .. } => dest_ip.as_str(),
             };
             s.record(edr_ipc::Alert {
                 alert_id: uuid::Uuid::new_v4(),

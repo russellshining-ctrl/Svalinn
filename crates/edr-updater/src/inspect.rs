@@ -209,10 +209,12 @@ fn query_iocs(c: &Connection, limit: usize) -> Result<Vec<ThreatRow>> {
             Some(v) if v >= 50 => "Medium",
             _ => "Low",
         };
-        let short_val = if val.len() > 28 {
-            format!("{}…", &val[..28])
+        let mut chars = val.chars();
+        let head: String = chars.by_ref().take(28).collect();
+        let short_val = if chars.next().is_some() {
+            format!("{head}…")
         } else {
-            val.clone()
+            head
         };
         Ok(ThreatRow {
             kind: "Ioc".into(),
@@ -246,5 +248,28 @@ pub fn list_threats(root: &Path, kind: &str, limit: usize) -> Result<Vec<ThreatR
             out.truncate(cap);
             Ok(out)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_multibyte_ioc_url_truncates_safely() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(include_str!("../../../schema/threat_intel.sql"))?;
+        let url = "https://惡意測試網域.example/下載路徑/病毒樣本檔案名稱.exe";
+        c.execute(
+            "INSERT INTO iocs(ioc_type,value,confidence,expires_at,source,source_id,fetched_at,source_license)
+             VALUES('url',?1,90,NULL,'test','1','2026-12-03T00:00:00Z','test')",
+            [url],
+        )?;
+        let rows = query_iocs(&c, 10)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].id.starts_with("url:https://"));
+        assert!(rows[0].id.ends_with('…'));
+        assert_eq!(rows[0].summary, url);
+        Ok(())
     }
 }

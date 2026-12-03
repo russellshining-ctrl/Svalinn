@@ -205,7 +205,11 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
             &store,
             Command::QueryTelemetry {
                 before: i64::MAX,
-                limit: 1
+                limit: 1,
+                from_ts: None,
+                to_ts: None,
+                pid: None,
+                keyword: None,
             }
         )?["dropped"],
         0
@@ -223,7 +227,11 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
             &store,
             Command::QueryTelemetry {
                 before: i64::MAX,
-                limit: 1
+                limit: 1,
+                from_ts: None,
+                to_ts: None,
+                pid: None,
+                keyword: None,
             }
         )?["dropped"],
         before + 2
@@ -246,7 +254,11 @@ fn fileless_lineage_and_500_alert_storm_through_real_ipc() -> Result<()> {
                 &store,
                 Command::QueryTelemetry {
                     before: i64::MAX,
-                    limit: 1
+                    limit: 1,
+                    from_ts: None,
+                    to_ts: None,
+                    pid: None,
+                    keyword: None,
                 }
             )?["dropped"],
             before + 5
@@ -410,6 +422,10 @@ fn ipc_distinguishes_failed_execution_and_invalid_queries_from_disconnect() -> R
         Command::QueryTelemetry {
             before: 0,
             limit: 1,
+            from_ts: None,
+            to_ts: None,
+            pid: None,
+            keyword: None,
         },
         Command::GetAttackChain {
             incident_id: id,
@@ -569,6 +585,131 @@ fn expire_due_only_verifies_due_proposals() -> Result<()> {
     fs::rename(saved, &later_ledger)?;
     assert_eq!(h.store.get(due_id)?.status, ProposalStatus::Expired);
     assert_eq!(h.store.get(later_id)?.status, ProposalStatus::Pending);
+    h.store.verify_ledger()?;
+    Ok(())
+}
+
+#[test]
+fn filtered_telemetry_approval_allowlist_and_reject_with_feedback() -> Result<()> {
+    let (_tmp, mut svc) = fixture(300, true)?;
+    svc.stop.take().unwrap().send(()).unwrap();
+    svc.thread.take().unwrap().join().unwrap();
+    let h = &svc.host;
+    let f = h.forensics.as_ref().unwrap();
+    let now = chrono::Utc::now().timestamp();
+
+    // 1. Append two distinct observations and verify filtered telemetry queries.
+    let obs_a = edr_behavior::chain::Observation {
+        at: now - 30,
+        kind: edr_behavior::chain::Kind::Process,
+        pid: 4100,
+        ppid: 1200,
+        instance: Some(11),
+        parent_instance: Some(10),
+        image: "powershell.exe".into(),
+        parent: "winword.exe".into(),
+        source: "etw".into(),
+        context: "encoded script launch".into(),
+        rule: "OFFICE_BROWSER_SHELL".into(),
+        technique: "T1059.001".into(),
+        weight: 80,
+    };
+    let obs_b = edr_behavior::chain::Observation {
+        at: now - 5,
+        kind: edr_behavior::chain::Kind::Config,
+        pid: 5200,
+        ppid: 1200,
+        instance: Some(12),
+        parent_instance: Some(10),
+        image: "reg.exe".into(),
+        parent: "cmd.exe".into(),
+        source: "etw".into(),
+        context: "RunOnce startup key".into(),
+        rule: "AUTOSTART_CHANGE".into(),
+        technique: "T1547.001".into(),
+        weight: 60,
+    };
+    let (inc_a, _) = f.db.lock().unwrap().append(&obs_a, now)?;
+    let _ = f.db.lock().unwrap().append(&obs_b, now)?;
+
+    let Reply::Telemetry { rows: by_kw, .. } = h
+        .handle(&Command::QueryTelemetry {
+            before: i64::MAX,
+            limit: 10,
+            from_ts: Some(now - 60),
+            to_ts: Some(now - 10),
+            pid: Some(4100),
+            keyword: Some("powershell".into()),
+        })
+        .unwrap()
+    else {
+        panic!("expected telemetry");
+    };
+    assert_eq!(by_kw.len(), 1);
+    assert_eq!(by_kw[0].observation.pid, 4100);
+
+    // 2. Precision context allowlist: wildcards/single-name rejected; valid proposal requires ConfirmHostAction.
+    assert_eq!(
+        h.handle(&Command::ProposeAllowlist {
+            source: "etw".into(),
+            image: "*.exe".into(),
+            parent: "winword.exe".into(),
+            rule: "OFFICE_BROWSER_SHELL".into(),
+        }),
+        Err(Code::IpcInvalidParams)
+    );
+    let Reply::HostProposal { proposal_id } = h
+        .handle(&Command::ProposeAllowlist {
+            source: "etw".into(),
+            image: "powershell.exe".into(),
+            parent: "winword.exe".into(),
+            rule: "OFFICE_BROWSER_SHELL".into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected host proposal");
+    };
+    // Zero-silent mutation: allow.json does not exist before ConfirmHostAction.
+    assert!(!f.dir.join("allow.json").exists());
+    assert_eq!(h.store.get(proposal_id)?.status, ProposalStatus::Pending);
+
+    // Confirm applies allowlist atomically and suppresses scoring on matching future observation.
+    let Reply::HostActionAccepted { proposal_id: done } = h
+        .handle(&Command::ConfirmHostAction { proposal_id })
+        .unwrap()
+    else {
+        panic!("expected accepted");
+    };
+    assert_eq!(done, proposal_id);
+    assert!(f.dir.join("allow.json").is_file());
+    assert_eq!(h.store.get(proposal_id)?.status, ProposalStatus::Executed);
+    let (_, scored) = f.db.lock().unwrap().append(&obs_a, now)?;
+    assert!(!scored, "confirmed allowlist must suppress scoring");
+
+    // 3. RejectProposalWithFeedback rejects an incident proposal and records false-positive feedback.
+    h.incident_proposal(inc_a, &obs_a)?;
+    let inc_prop = inc_a;
+    assert_eq!(h.store.get(inc_prop)?.status, ProposalStatus::Pending);
+    let Reply::ProposalRejected { proposal_id: rej } = h
+        .handle(&Command::RejectProposalWithFeedback {
+            proposal_id: inc_prop,
+            reason: "Benign macro workflow.".into(),
+            mark_as_false_positive: true,
+        })
+        .unwrap()
+    else {
+        panic!("expected rejected");
+    };
+    assert_eq!(rej, inc_prop);
+    assert_eq!(h.store.get(inc_prop)?.status, ProposalStatus::Rejected);
+    let Reply::RuleFeedback { rules } = h.handle(&Command::GetRuleStats {}).unwrap() else {
+        panic!("expected rule feedback");
+    };
+    assert!(
+        rules
+            .iter()
+            .any(|(r, n, fp)| r == "OFFICE_BROWSER_SHELL" && *n == 1 && *fp == 1)
+    );
     h.store.verify_ledger()?;
     Ok(())
 }

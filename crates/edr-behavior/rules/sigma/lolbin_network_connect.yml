@@ -1,0 +1,27 @@
+title: Suspicious LOLBin Outbound Network Connection
+svalinn_code: SIGMA_LOLBIN_NETWORK_CONNECT
+status: stable
+description: A Windows living-off-the-land binary initiated an outbound network connection to a remote address.
+level: high
+tags:
+  - attack.command_and_control
+  - attack.t1105
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  selection:
+    Image|endswith:
+      - certutil.exe
+      - bitsadmin.exe
+      - mshta.exe
+      - regsvr32.exe
+      - rundll32.exe
+      - msiexec.exe
+      - wscript.exe
+      - cscript.exe
+  filter_loopback:
+    DestinationIp:
+      - 127.0.0.1
+      - "::1"
+  condition: selection and not filter_loopback

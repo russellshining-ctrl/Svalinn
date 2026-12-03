@@ -61,10 +61,24 @@ pub struct AllowContext {
     pub rule: String,
 }
 impl AllowContext {
+    /// Strict multi-dimensional context: no wildcards, no single-filename exceptions.
+    pub fn valid(&self) -> bool {
+        let ok_field = |s: &str| {
+            !s.trim().is_empty()
+                && s.len() <= 128
+                && !s.chars().any(|c| c.is_control() || matches!(c, '*' | '?'))
+        };
+        let ok_rule = !self.rule.is_empty()
+            && self.rule.len() <= 64
+            && self.rule.as_bytes()[0].is_ascii_uppercase()
+            && self
+                .rule
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_');
+        ok_field(&self.source) && ok_field(&self.image) && ok_field(&self.parent) && ok_rule
+    }
     pub fn matches(&self, e: &Observation) -> bool {
-        !self.rule.is_empty()
-            && !self.parent.is_empty()
-            && !self.image.is_empty()
+        self.valid()
             && self.rule == e.rule
             && self.image.eq_ignore_ascii_case(&e.image)
             && self.parent.eq_ignore_ascii_case(&e.parent)
@@ -84,6 +98,7 @@ pub fn tactic(t: &str) -> &'static str {
         "T1547" | "T1053" | "T1543" => "TA0003",
         "T1003" | "T1555" | "T1552" => "TA0006",
         "T1218" => "TA0005",
+        "T1071" | "T1105" => "TA0011",
         _ => "",
     }
 }

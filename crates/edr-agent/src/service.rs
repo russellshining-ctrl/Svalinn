@@ -412,7 +412,69 @@ impl Host {
                 active.insert(id, p.expires_at);
                 Ok(Reply::HostProposal { proposal_id: id })
             }
+            Command::ProposeAllowlist {
+                source,
+                image,
+                parent,
+                rule,
+            } => {
+                let ctx = edr_behavior::chain::AllowContext {
+                    source: source.clone(),
+                    image: image.clone(),
+                    parent: parent.clone(),
+                    rule: rule.clone(),
+                };
+                if !ctx.valid() {
+                    return Err(Code::IpcInvalidParams);
+                }
+                let target = serde_json::to_string(&ctx).map_err(|_| Code::InternalError)?;
+                let binding = f.allow_binding(&target).map_err(|_| Code::InternalError)?;
+                let msg = format!(
+                    "Suppress scoring for rule {} when image {} is spawned by {} (source {}). Capture continues.",
+                    ctx.rule, ctx.image, ctx.parent, ctx.source
+                );
+                let p = ActionProposal::new(
+                    ActionType::AddAllowlistRule,
+                    target,
+                    binding,
+                    "ALLOWLIST_RULE".into(),
+                    msg,
+                    true,
+                )
+                .map_err(map)?;
+                let mut active = self.active.lock().map_err(|_| Code::IpcUnavailable)?;
+                if active.len() >= 4096 {
+                    return Err(Code::InternalError);
+                }
+                let p = self.store.create(p).map_err(map)?.proposal;
+                let id = p.proposal_id;
+                active.insert(id, p.expires_at);
+                Ok(Reply::HostProposal { proposal_id: id })
+            }
             Command::ConfirmHostAction { proposal_id: id } => {
+                let s = self.store.get(*id).map_err(map)?;
+                if s.proposal.action_type == ActionType::AddAllowlistRule {
+                    if s.status != ProposalStatus::Pending {
+                        return Err(Code::InvalidProposalState);
+                    }
+                    let ctx: edr_behavior::chain::AllowContext =
+                        serde_json::from_str(&s.proposal.target).map_err(|_| Code::TargetDrift)?;
+                    let binding = f
+                        .allow_binding(&s.proposal.target)
+                        .map_err(|_| Code::InternalError)?;
+                    self.store
+                        .approve(*id, &binding)
+                        .map_err(|e| self.decision_error(*id, e))?;
+                    let claim = self
+                        .store
+                        .begin_execution(*id, &binding)
+                        .map_err(|e| self.decision_error(*id, e))?;
+                    let outcome = f.apply_allow(ctx);
+                    claim.finish(outcome.is_ok()).map_err(map)?;
+                    self.forget(*id)?;
+                    outcome.map_err(|_| Code::ExecutionFailed)?;
+                    return Ok(Reply::HostActionAccepted { proposal_id: *id });
+                }
                 let mut worker = self
                     .network_thread
                     .lock()
@@ -421,7 +483,6 @@ impl Host {
                 if worker.is_some() {
                     return Err(Code::NetworkBusy);
                 }
-                let s = self.store.get(*id).map_err(map)?;
                 let p = s.proposal;
                 let n = match f.net.try_lock() {
                     Ok(n) => n,
@@ -831,6 +892,30 @@ impl Host {
                     .reject(*id, reason)
                     .map_err(|e| self.decision_error(*id, e))?;
                 self.forget(*id)?;
+                Ok(Reply::ProposalRejected { proposal_id: *id })
+            }
+            Command::RejectProposalWithFeedback {
+                proposal_id: id,
+                reason,
+                mark_as_false_positive,
+            } => {
+                let snap = self.store.get(*id).map_err(map)?;
+                self.store
+                    .reject(*id, reason)
+                    .map_err(|e| self.decision_error(*id, e))?;
+                self.forget(*id)?;
+                if *mark_as_false_positive
+                    && snap.proposal.action_type == ActionType::ReviewIncident
+                    && let Some(inc_id) = snap
+                        .proposal
+                        .target
+                        .strip_prefix("incident:")
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                    && let Some(f) = &self.forensics
+                    && let Ok(mut db) = f.db.lock()
+                {
+                    let _ = db.feedback(inc_id, true);
+                }
                 Ok(Reply::ProposalRejected { proposal_id: *id })
             }
             Command::ApproveProposal { proposal_id: id } => {

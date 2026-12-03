@@ -4,6 +4,7 @@
 
 pub mod chain;
 mod event;
+pub mod sigma;
 pub use event::{BehaviorEvent, OperatingSystem};
 use event::{Field, Kind, Record};
 use serde::Deserialize;
@@ -18,6 +19,13 @@ const BUILTINS: &[&str] = &[
     include_str!("../rules/credentials.yaml"),
     include_str!("../rules/persistence.yaml"),
     include_str!("../rules/drop.yaml"),
+];
+
+const BUILTIN_SIGMA: &[&str] = &[
+    include_str!("../rules/sigma/dns_lolbin_staging.yml"),
+    include_str!("../rules/sigma/image_load_unmanaged_script.yml"),
+    include_str!("../rules/sigma/taskscheduler_persistence.yml"),
+    include_str!("../rules/sigma/lolbin_network_connect.yml"),
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -155,10 +163,15 @@ impl Rule {
 }
 
 #[derive(Debug)]
-pub struct RuleSet(Vec<Rule>);
+pub struct RuleSet {
+    native: Vec<Rule>,
+    sigma: Vec<sigma::SigmaRule>,
+}
 impl RuleSet {
     pub fn builtin() -> Result<Self, RuleError> {
-        Self::from_yaml(BUILTINS)
+        let mut set = Self::from_yaml(BUILTINS)?;
+        set.add_sigma_yaml(BUILTIN_SIGMA)?;
+        Ok(set)
     }
 
     /// One document per input, one rule per document. Indices in errors are one-based.
@@ -193,13 +206,40 @@ impl RuleSet {
             }
             rules.push(rule);
         }
-        Ok(Self(rules))
+        Ok(Self {
+            native: rules,
+            sigma: Vec::new(),
+        })
+    }
+
+    /// Compile and attach authenticated Sigma YAML rules to this RuleSet.
+    pub fn add_sigma_yaml(&mut self, documents: &[&str]) -> Result<(), RuleError> {
+        let compiled = sigma::compile_sigma(documents)?;
+        if self.sigma.len() + compiled.len() > sigma::MAX_SIGMA_RULES {
+            return Err(RuleError {
+                document: 1,
+                message: "sigma rule capacity exceeded".into(),
+            });
+        }
+        for r in &compiled {
+            if self.native.iter().any(|n| n.reason_code == r.reason_code)
+                || self.sigma.iter().any(|s| s.reason_code == r.reason_code)
+            {
+                return Err(RuleError {
+                    document: 1,
+                    message: "duplicate reason_code across native and sigma rules".into(),
+                });
+            }
+        }
+        self.sigma.extend(compiled);
+        Ok(())
     }
 
     /// At most one finding per rule in declaration order, even if several clauses match.
     pub fn evaluate(&self, event: &BehaviorEvent) -> Vec<Finding<'_>> {
         let row = event.record();
-        self.0
+        let mut out: Vec<Finding<'_>> = self
+            .native
             .iter()
             .filter(|r| r.event == row.kind)
             .filter_map(|r| {
@@ -214,12 +254,21 @@ impl RuleSet {
                     weight: r.weight,
                 })
             })
-            .collect()
+            .collect();
+        if !self.sigma.is_empty() {
+            let srec = event.sigma_record();
+            for rule in &self.sigma {
+                if rule.matches(&srec) {
+                    out.push(rule.finding());
+                }
+            }
+        }
+        out
     }
 
-    /// Read-only metadata for all loaded behavioral detection rules.
+    /// Read-only metadata for all loaded behavioral detection rules (native + Sigma).
     pub fn summaries(&self) -> Vec<RuleSummary> {
-        self.0
+        self.native
             .iter()
             .map(|r| RuleSummary {
                 reason_code: r.reason_code.clone(),
@@ -227,6 +276,7 @@ impl RuleSet {
                 attack_id: r.attack_id.clone(),
                 weight: r.weight,
             })
+            .chain(self.sigma.iter().map(sigma::SigmaRule::summary))
             .collect()
     }
 }

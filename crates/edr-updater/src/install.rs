@@ -170,7 +170,8 @@ pub fn install(root: &Path, feed: &Feed, key: &VerifyingKey, worker: &Path) -> R
     .context("SIGNATURE: verification failed")?;
     let m = Manifest::parse_contract(&raw).context("FORMAT: manifest")?;
     feed.bind_sequence(m.sequence)?;
-    ensure!(m.sequence > old, "ROLLBACK: non-increasing sequence");
+    ensure!(m.sequence != old, "ROLLBACK: already at sequence");
+    ensure!(m.sequence > old, "ROLLBACK: older sequence");
     let now = Utc::now();
     let expires = DateTime::parse_from_rfc3339(&m.expires_at)?;
     ensure!(

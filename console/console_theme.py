@@ -320,6 +320,13 @@ def install(st, app, mode=None):
            foreground=[("disabled", p["btn_disabled_fg"])],
            indicatorbackground=[("selected", p["accent_bg"]), ("active", p["accent_soft"])],
            indicatorforeground=[("selected", "#ffffff")])
+    st.configure("TCheckbutton", background=p["canvas"], foreground=p["ink"],
+                 indicatorbackground=p["input_bg"], indicatorforeground=p["accent"], padding=(2, 3))
+    st.map("TCheckbutton",
+           background=[("active", p["canvas"])],
+           foreground=[("disabled", p["btn_disabled_fg"])],
+           indicatorbackground=[("selected", p["accent_bg"]), ("active", p["accent_soft"])],
+           indicatorforeground=[("selected", "#ffffff")])
     st.configure("Card.TCheckbutton", background=p["paper"], foreground=p["ink"],
                  indicatorbackground=p["input_bg"], indicatorforeground=p["accent"], padding=(2, 3))
     st.map("Card.TCheckbutton",

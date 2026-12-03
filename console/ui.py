@@ -257,7 +257,7 @@ class Inbox:
         self.notice, self.code = "", ""
         self.request("proposals")
 
-    def request(self, action, pid=None):
+    def request(self, action, pid=None, false_positive=False):
         if self.busy or self.dialog is not None:
             return
         self.busy = True
@@ -269,7 +269,9 @@ class Inbox:
 
         def work():
             try:
-                value = self.agent.call(action, pid)
+                value = (self.agent.call(action, pid, false_positive=True)
+                         if action == "reject" and false_positive
+                         else self.agent.call(action, pid))
                 self.events.put((action, value, None))
             except Problem as exc:
                 self.events.put((action, None, exc.code))
@@ -340,16 +342,22 @@ class Inbox:
         self.write_review(self.evidence, r, action)
         self.evidence.configure(state="disabled")
 
+        self.fp_var = tk.BooleanVar(d, value=False)
+        if action == "reject":
+            self.fp_check = ttk.Checkbutton(frame, text=self.t["mark_fp"], variable=self.fp_var)
+            self.fp_check.pack(anchor="w", pady=(0, 10))
+
         def close():
             self.dialog = None
             d.destroy()
             self.refresh.focus_set()
 
         def confirm():
+            fp = bool(self.fp_var.get()) if action == "reject" else False
             close()
             self.receipt = None
             self.notice, self.code = "", ""
-            self.request(action, r.id)
+            self.request(action, r.id, false_positive=fp)
 
         footer = ttk.Frame(frame)
         footer.pack(fill="x")

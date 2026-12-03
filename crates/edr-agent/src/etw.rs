@@ -110,10 +110,64 @@ fn run_key(raw: &str) -> Option<String> {
     }
     Some(format!("{hive}/{sub}"))
 }
+fn sanitize_dns(raw: &str) -> Option<String> {
+    let q = raw
+        .trim_end_matches('\0')
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if q.is_empty() || q.len() > 120 || q.chars().any(char::is_control) {
+        return None;
+    }
+    Some(q)
+}
+fn interesting_image_load(raw: &str) -> Option<String> {
+    let p = raw
+        .trim_end_matches('\0')
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if p.is_empty() || p.len() > 240 || p.chars().any(char::is_control) {
+        return None;
+    }
+    let leaf = p.rsplit('/').next().unwrap_or("");
+    let hot_dll = matches!(
+        leaf,
+        "clr.dll"
+            | "mscoree.dll"
+            | "system.management.automation.dll"
+            | "system.management.automation.ni.dll"
+            | "amsi.dll"
+            | "vbscript.dll"
+            | "jscript.dll"
+            | "dbghelp.dll"
+            | "samlib.dll"
+            | "vaultcli.dll"
+    );
+    let user_staged = p.ends_with(".dll")
+        && (p.contains("/temp/")
+            || p.contains("/downloads/")
+            || p.contains("/appdata/local/temp/"));
+    (hot_dll || user_staged).then_some(p)
+}
+fn task_target(raw: &str) -> Option<String> {
+    let t = raw
+        .trim_end_matches('\0')
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_ascii_lowercase();
+    if t.is_empty() || t.len() > 110 || t.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!("taskscheduler/{t}"))
+}
 enum Event {
     Process(u32, u32, String, Option<u64>),
+    ImageLoad(u32, String),
     Registry(String, u16, u32),
-    Network(u32, String),
+    Task(u32, String, &'static str),
+    Network(u32, String, u16),
+    Dns(u32, String),
     Script(u32),
 }
 #[derive(Default)]
@@ -122,6 +176,8 @@ struct GapCounts {
     network: AtomicU64,
     registry: AtomicU64,
     unnamed_registry: AtomicU64,
+    dns: AtomicU64,
+    task: AtomicU64,
     timestamp: AtomicU64,
     queue: AtomicU64,
 }
@@ -167,15 +223,26 @@ impl Sensor {
         let sink = Sink(tx, gaps.clone(), counter, unnamed_registry);
         let proc = sink.clone();
         let process = Provider::by_guid("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716")
-            .any(0x10)
+            .any(0x10 | 0x40)
             .add_callback(move |r: &EventRecord, l: &SchemaLocator| {
-                if r.event_id() != 1 {
+                let eid = r.event_id();
+                if eid != 1 && eid != 5 {
                     return;
                 }
                 let Ok(s) = l.event_schema(r) else {
                     return proc.gap(&proc.1.process);
                 };
                 let p = Parser::create(r, &s);
+                if eid == 5 {
+                    if let (Ok(id), Ok(img)) = (
+                        p.try_parse::<u32>("ProcessID"),
+                        p.try_parse::<String>("ImageName"),
+                    ) && let Some(norm) = interesting_image_load(&img)
+                    {
+                        proc.send(r, Event::ImageLoad(id, norm));
+                    }
+                    return;
+                }
                 match (
                     p.try_parse("ProcessID"),
                     p.try_parse("ParentProcessID"),
@@ -191,6 +258,8 @@ impl Sensor {
             .build();
         let ns = sink.clone();
         let ps = sink.clone();
+        let ds = sink.clone();
+        let ts = sink.clone();
         let network = Provider::by_guid("7dd42a49-5329-4832-8dfd-43d979153a88")
             .add_callback(move |r: &EventRecord, l: &SchemaLocator| {
                 if !matches!(r.event_id(), 12 | 28) {
@@ -205,15 +274,43 @@ impl Sensor {
                     p.try_parse::<std::net::IpAddr>("daddr"),
                     p.try_parse::<u16>("dport"),
                 ) {
-                    ns.send(
-                        r,
-                        Event::Network(
-                            pid,
-                            std::net::SocketAddr::new(ip, u16::from_be(port)).to_string(),
-                        ),
-                    )
+                    ns.send(r, Event::Network(pid, ip.to_string(), u16::from_be(port)))
                 } else {
                     ns.gap(&ns.1.network)
+                }
+            })
+            .build();
+        let dns = Provider::by_guid("1c95126e-7eea-49a9-a3fe-a378b03ddb4d")
+            .add_callback(move |r: &EventRecord, l: &SchemaLocator| {
+                if !matches!(r.event_id(), 3006 | 3008) {
+                    return;
+                }
+                let Ok(s) = l.event_schema(r) else {
+                    return ds.gap(&ds.1.dns);
+                };
+                let p = Parser::create(r, &s);
+                if let Ok(name) = p.try_parse::<String>("QueryName")
+                    && let Some(q) = sanitize_dns(&name)
+                {
+                    ds.send(r, Event::Dns(r.process_id(), q));
+                }
+            })
+            .build();
+        let task = Provider::by_guid("de7b24ea-73c8-4a09-985d-5bdadcfa9017")
+            .add_callback(move |r: &EventRecord, l: &SchemaLocator| {
+                let op = match r.event_id() {
+                    106 => "task_registered",
+                    140 => "task_updated",
+                    _ => return,
+                };
+                let Ok(s) = l.event_schema(r) else {
+                    return ts.gap(&ts.1.task);
+                };
+                let p = Parser::create(r, &s);
+                if let Ok(name) = p.try_parse::<String>("TaskName")
+                    && let Some(target) = task_target(&name)
+                {
+                    ts.send(r, Event::Task(r.process_id(), target, op));
                 }
             })
             .build();
@@ -262,6 +359,8 @@ impl Sensor {
             .enable(process)
             .enable(registry)
             .enable(network)
+            .enable(dns)
+            .enable(task)
             .enable(script)
             .start()
             .inspect_err(|_| {
@@ -308,6 +407,8 @@ impl Sensor {
             take(&g.network),
             take(&g.registry),
             take(&g.unnamed_registry),
+            take(&g.dns),
+            take(&g.task),
             take(&g.timestamp),
             take(&g.queue),
         ];
@@ -318,49 +419,118 @@ impl Sensor {
                 network,
                 registry,
                 unnamed_registry,
+                dns,
+                task,
                 timestamp,
                 queue,
             ] = counts;
             log.emit(
                 json!({"event":"coverage_gap","source":"etw","code":"ETW_COVERAGE_GAP",
                 "dropped_or_unparsed":n,"process":process,"network":network,"registry":registry,
-                "unnamed_registry":unnamed_registry,"timestamp":timestamp,"queue":queue}),
+                "unnamed_registry":unnamed_registry,"dns":dns,"task":task,"timestamp":timestamp,"queue":queue}),
             )?
         }
         for (ticks, e) in self.rx.try_iter().take(128) {
             let Some(at) = unix_secs(ticks) else { continue };
             let (actor, event) = match e {
-                Event::Network(..) | Event::Script(..) => {
+                Event::Script(pid) => {
                     use edr_behavior::chain::{Kind, Observation};
-                    let (k, pid, context, technique) = match e {
-                        Event::Network(pid, peer) => (Kind::Network, pid, peer, ""),
-                        Event::Script(pid) => (
-                            Kind::Script,
-                            pid,
-                            "PowerShell script block observed".into(),
-                            "T1059.001",
-                        ),
-                        _ => unreachable!(),
-                    };
                     let live = identity(pid, ticks);
                     if let Some(s) = service {
                         s.observe(Observation {
                             at,
                             instance: live.as_ref().map(|x| x.0),
                             parent_instance: None,
-                            kind: k,
+                            kind: Kind::Script,
                             pid,
                             ppid: 0,
                             image: live.map(|x| x.1).unwrap_or_default(),
                             parent: String::new(),
-                            context,
+                            context: "PowerShell script block observed".into(),
                             source: "etw".into(),
                             rule: String::new(),
-                            technique: technique.into(),
+                            technique: "T1059.001".into(),
                             weight: 0,
                         })
                     }
                     continue;
+                }
+                Event::Network(pid, dest_ip, dest_port) => {
+                    let live = identity(pid, ticks);
+                    let process_name = live.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                    let actor = Actor {
+                        pid,
+                        birth: live.as_ref().map(|x| x.0),
+                        parent_birth: None,
+                        image: process_name.clone(),
+                        at: Some(at),
+                    };
+                    (
+                        actor,
+                        BehaviorEvent::NetworkConnect {
+                            pid,
+                            process_name,
+                            dest_ip,
+                            dest_port,
+                        },
+                    )
+                }
+                Event::Dns(pid, query_name) => {
+                    let live = identity(pid, ticks);
+                    let process_name = live.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                    let actor = Actor {
+                        pid,
+                        birth: live.as_ref().map(|x| x.0),
+                        parent_birth: None,
+                        image: process_name.clone(),
+                        at: Some(at),
+                    };
+                    (
+                        actor,
+                        BehaviorEvent::DnsQuery {
+                            pid,
+                            process_name,
+                            query_name,
+                        },
+                    )
+                }
+                Event::ImageLoad(pid, image_loaded) => {
+                    let live = identity(pid, ticks);
+                    let process_name = live.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                    let actor = Actor {
+                        pid,
+                        birth: live.as_ref().map(|x| x.0),
+                        parent_birth: None,
+                        image: process_name.clone(),
+                        at: Some(at),
+                    };
+                    (
+                        actor,
+                        BehaviorEvent::ImageLoad {
+                            pid,
+                            process_name,
+                            image_loaded,
+                        },
+                    )
+                }
+                Event::Task(pid, target, op) => {
+                    let live = identity(pid, ticks);
+                    let actor = Actor {
+                        pid,
+                        birth: live.as_ref().map(|x| x.0),
+                        parent_birth: None,
+                        image: live.map(|x| x.1).unwrap_or_default(),
+                        at: Some(at),
+                    };
+                    log.emit(json!({"event":"task_observed","source":"etw","target":target,"operation":op,"action":"observation_only"}))?;
+                    (
+                        actor,
+                        BehaviorEvent::PersistenceChange {
+                            os: OperatingSystem::Windows,
+                            target,
+                            detail: op.into(),
+                        },
+                    )
                 }
                 Event::Process(pid, ppid, path, create_time) => {
                     let child_name = path.rsplit(['\\', '/']).next().unwrap_or("").to_owned();
@@ -676,5 +846,23 @@ mod tests {
             run_key(r"\Registry\User\unknown\Software\Microsoft\Windows\CurrentVersion\Run")
                 .is_none()
         );
+    }
+    #[test]
+    fn dns_imageload_and_taskscheduler_filters() {
+        assert_eq!(
+            sanitize_dns("Payload.TryCloudflare.COM.\0"),
+            Some("payload.trycloudflare.com".into())
+        );
+        assert!(sanitize_dns("bad\nname").is_none());
+        assert!(
+            interesting_image_load(r"\Device\HarddiskVolume3\Windows\System32\clr.dll").is_some()
+        );
+        assert!(interesting_image_load(r"C:\Users\alice\Downloads\payload.dll").is_some());
+        assert!(interesting_image_load(r"C:\Windows\System32\kernel32.dll").is_none());
+        assert_eq!(
+            task_target("\\Updater\\CheckNow\0"),
+            Some("taskscheduler/updater/checknow".into())
+        );
+        assert!(task_target("bad\x07task").is_none());
     }
 }

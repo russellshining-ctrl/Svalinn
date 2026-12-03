@@ -1,0 +1,20 @@
+title: Scheduled Task Persistence Registered or Updated
+svalinn_code: SIGMA_TASKSCHEDULER_PERSISTENCE
+status: stable
+description: A scheduled task was registered or updated via Windows Task Scheduler.
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1053.005
+logsource:
+  category: registry_event
+  product: windows
+detection:
+  selection:
+    TargetObject|startswith: taskscheduler/
+    EventType:
+      - task_registered
+      - task_updated
+  filter_microsoft:
+    TargetObject|startswith: taskscheduler/microsoft/windows/
+  condition: selection and not filter_microsoft

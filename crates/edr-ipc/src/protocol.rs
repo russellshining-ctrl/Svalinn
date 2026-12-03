@@ -411,6 +411,20 @@ pub enum Command {
     QueryTelemetry {
         before: i64,
         limit: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_ts: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_ts: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keyword: Option<String>,
+    },
+    ProposeAllowlist {
+        source: String,
+        image: String,
+        parent: String,
+        rule: String,
     },
     ListIncidents {
         limit: u16,
@@ -462,6 +476,11 @@ pub enum Command {
         proposal_id: Uuid,
         reason: String,
     },
+    RejectProposalWithFeedback {
+        proposal_id: Uuid,
+        reason: String,
+        mark_as_false_positive: bool,
+    },
     ListRecentAlerts {
         limit: u16,
         category: Option<Category>,
@@ -508,6 +527,7 @@ impl Command {
         matches!(
             self,
             Self::QueryTelemetry { .. }
+                | Self::ProposeAllowlist { .. }
                 | Self::ListIncidents { .. }
                 | Self::GetAttackChain { .. }
                 | Self::SetIncidentFeedback { .. }
@@ -524,11 +544,43 @@ impl Command {
     }
     pub(crate) fn valid(&self) -> bool {
         match self {
-            Self::QueryTelemetry { before, limit } | Self::GetAttackChain { before, limit, .. } => {
+            Self::QueryTelemetry {
+                before,
+                limit,
+                from_ts,
+                to_ts,
+                keyword,
+                ..
+            } => {
                 *before > 0
                     && (1..=100).contains(limit)
-                    && !matches!(self,Self::GetAttackChain{incident_id,..} if incident_id.is_nil())
+                    && from_ts.is_none_or(|t| (0..=253402300799).contains(&t))
+                    && to_ts.is_none_or(|t| (0..=253402300799).contains(&t))
+                    && match (from_ts, to_ts) {
+                        (Some(f), Some(t)) => f <= t,
+                        _ => true,
+                    }
+                    && keyword
+                        .as_deref()
+                        .is_none_or(|k| k.len() <= 128 && !k.chars().any(char::is_control))
             }
+            Self::ProposeAllowlist {
+                source,
+                image,
+                parent,
+                rule,
+            } => edr_behavior::chain::AllowContext {
+                source: source.clone(),
+                image: image.clone(),
+                parent: parent.clone(),
+                rule: rule.clone(),
+            }
+            .valid(),
+            Self::GetAttackChain {
+                before,
+                limit,
+                incident_id,
+            } => *before > 0 && (1..=100).contains(limit) && !incident_id.is_nil(),
             Self::ListIncidents { limit } => (1..=100).contains(limit),
             Self::SetIncidentFeedback { incident_id, .. } => !incident_id.is_nil(),
             Self::ConfirmHostAction { proposal_id } => !proposal_id.is_nil(),
@@ -557,6 +609,11 @@ impl Command {
             Self::RejectProposal {
                 proposal_id,
                 reason,
+            }
+            | Self::RejectProposalWithFeedback {
+                proposal_id,
+                reason,
+                ..
             } => !proposal_id.is_nil() && english(reason),
             Self::RequestRestore { quarantine_id } => !quarantine_id.is_nil(),
             Self::GetIntelStatus {} | Self::RunIntelUpdate {} => true,
@@ -591,7 +648,7 @@ impl Command {
                 Self::GetSensorHealth {} | Self::GetProcessEvidenceHealth {},
                 Reply::SensorHealth { session, .. },
             ) => !session.is_nil(),
-            (Self::QueryTelemetry { before, limit }, Reply::Telemetry { rows, .. }) => {
+            (Self::QueryTelemetry { before, limit, .. }, Reply::Telemetry { rows, .. }) => {
                 rows_ok(rows, *before, *limit)
             }
             (Self::ListIncidents { limit }, Reply::Incidents { items }) => {
@@ -635,7 +692,9 @@ impl Command {
                     && *lease_until >= 0
             }
             (
-                Self::IsolateHostNetwork { .. } | Self::RestoreHostNetwork {},
+                Self::IsolateHostNetwork { .. }
+                | Self::RestoreHostNetwork {}
+                | Self::ProposeAllowlist { .. },
                 Reply::HostProposal { proposal_id },
             ) => !proposal_id.is_nil(),
             (
@@ -688,7 +747,8 @@ impl Command {
                 Reply::ProposalApproved { proposal_id: id },
             )
             | (
-                Self::RejectProposal { proposal_id, .. },
+                Self::RejectProposal { proposal_id, .. }
+                | Self::RejectProposalWithFeedback { proposal_id, .. },
                 Reply::ProposalRejected { proposal_id: id },
             ) => proposal_id == id,
             (Self::ListRecentAlerts { limit, category }, Reply::RecentAlerts { items }) => {
@@ -770,6 +830,7 @@ pub(crate) fn decode(bytes: &[u8]) -> std::result::Result<(u64, Command), (Optio
     if !matches!(
         wire.method.as_str(),
         "QueryTelemetry"
+            | "ProposeAllowlist"
             | "ListIncidents"
             | "GetAttackChain"
             | "SetIncidentFeedback"
@@ -792,6 +853,7 @@ pub(crate) fn decode(bytes: &[u8]) -> std::result::Result<(u64, Command), (Optio
             | "ListProposals"
             | "ApproveProposal"
             | "RejectProposal"
+            | "RejectProposalWithFeedback"
             | "ListRecentAlerts"
             | "ListQuarantine"
             | "RequestRestore"

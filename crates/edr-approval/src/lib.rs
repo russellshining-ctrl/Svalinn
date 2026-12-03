@@ -21,6 +21,7 @@ pub const MAX_RECORD_BYTES: usize = 32 * 1024;
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
 pub enum ActionType {
     ReviewIncident,
+    AddAllowlistRule,
     IsolateHostNetwork,
     RestoreHostNetwork,
     QuarantineFile,

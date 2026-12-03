@@ -35,7 +35,7 @@ async fn private_ipc_requires_attributed_rows_and_real_tags() {
                 Ok(match cmd {
                     Command::GetProcessEvidenceHealth{}=>Reply::SensorHealth{dropped:scoped,session:id,etw_active:Some(true)},
                     Command::GetSensorHealth{}=>Reply::SensorHealth{dropped:global,session:id,etw_active:Some(true)},
-                    Command::QueryTelemetry{before,limit}=>Reply::Telemetry{rows:(1..=n.min(*before-1)).rev().take(*limit as usize).map(|i|row(i,if i==1{"T1059.001"}else{"T1027"})).collect(),dropped:global},
+                    Command::QueryTelemetry{before,limit,..}=>Reply::Telemetry{rows:(1..=n.min(*before-1)).rev().take(*limit as usize).map(|i|row(i,if i==1{"T1059.001"}else{"T1027"})).collect(),dropped:global},
                     Command::GetHostIsolation{}=>Reply::HostControl{state:"Ready".into(),lease_until:0,detail:String::new()},
                     Command::ListQuarantine{..}=>Reply::Quarantine{items:vec![]},
                     Command::ListProposals{..}=>Reply::Proposals{items:match phase{0=>vec![],1=>vec![pending(id)],_=>vec![pending(id),pending(Uuid::new_v4())]}},

@@ -21,12 +21,36 @@ pub struct Store {
     graph: Correlator,
     allow: Vec<AllowContext>,
 }
+/// Drain only already queued observations; never wait to fill a transaction.
+pub const WRITE_BATCH: usize = 32;
+
+struct Row<'a> {
+    event: &'a Observation,
+    id: Uuid,
+    weight: u8,
+    body: String,
+}
+impl Row<'_> {
+    fn insert(&self, db: &Connection) -> rusqlite::Result<usize> {
+        db.execute(
+            "INSERT INTO events(at,incident,rule,weight,body) VALUES(?,?,?,?,?)",
+            params![
+                self.event.at,
+                self.id.to_string(),
+                self.event.rule,
+                self.weight,
+                self.body
+            ],
+        )
+    }
+}
 impl Store {
     pub fn open(path: &Path, days: u16, bytes: u64, allow: Vec<AllowContext>) -> Result<Self> {
         ensure!(
             (1..=365).contains(&days)
                 && (262144..=4294967296).contains(&bytes)
-                && allow.len() <= 128,
+                && allow.len() <= 128
+                && allow.iter().all(AllowContext::valid),
             "invalid telemetry limits"
         );
         let db = Connection::open(path)?;
@@ -58,26 +82,27 @@ impl Store {
         tx.commit()?;
         Ok(n)
     }
-    pub fn append(&mut self, e: &Observation, now: i64) -> Result<(Uuid, bool)> {
+    fn prepare<'a>(&mut self, e: &'a Observation, now: i64) -> Result<Row<'a>> {
         ensure!(
             e.valid() && e.at <= now && e.at >= now.saturating_sub(i64::from(self.days) * 86400),
             "invalid or expired observation"
         );
         let id = self.graph.observe(e);
-        let key = id.to_string();
         let w = if self.allow.iter().any(|a| a.matches(e)) {
             0
         } else {
             e.weight
         };
         let body = serde_json::to_string(e)?;
-        let insert = |db: &Connection| {
-            db.execute(
-                "INSERT INTO events(at,incident,rule,weight,body) VALUES(?,?,?,?,?)",
-                params![e.at, key, e.rule, w, body],
-            )
-        };
-        if let Err(err) = insert(&self.db) {
+        Ok(Row {
+            event: e,
+            body,
+            id,
+            weight: w,
+        })
+    }
+    fn store_one(&mut self, row: &Row<'_>) -> Result<()> {
+        if let Err(err) = row.insert(&self.db) {
             if err.sqlite_error_code() != Some(rusqlite::ErrorCode::DiskFull) {
                 return Err(err.into());
             }
@@ -94,10 +119,59 @@ impl Store {
                 "DELETE FROM events WHERE seq IN (SELECT seq FROM events ORDER BY seq LIMIT 128)",
                 [],
             )?;
-            insert(&tx)?;
+            row.insert(&tx)?;
             tx.commit()?;
         }
-        Ok((id, w > 0))
+        Ok(())
+    }
+    pub fn append(&mut self, e: &Observation, now: i64) -> Result<(Uuid, bool)> {
+        let row = self.prepare(e, now)?;
+        self.store_one(&row)?;
+        Ok((row.id, row.weight > 0))
+    }
+    pub fn append_batch(&mut self, events: &[Observation], now: i64) -> Vec<Result<(Uuid, bool)>> {
+        let mut results = Vec::with_capacity(events.len());
+        for chunk in events.chunks(WRITE_BATCH) {
+            let rows: Vec<_> = chunk.iter().map(|e| self.prepare(e, now)).collect();
+            let committed = (|| -> rusqlite::Result<()> {
+                let tx = self.db.transaction()?;
+                for row in rows.iter().flatten() {
+                    row.insert(&tx)?;
+                }
+                tx.commit()
+            })()
+            .is_ok();
+            // A failed transaction rolls back before individual retries. Reuse its
+            // assigned incident IDs; never feed the lineage graph the same input twice.
+            for item in rows {
+                results.push(item.and_then(|row| {
+                    if !committed {
+                        self.store_one(&row)?;
+                    }
+                    Ok((row.id, row.weight > 0))
+                }));
+            }
+        }
+        results
+    }
+    pub fn update_allow(
+        &mut self,
+        ctx: AllowContext,
+        persist: impl FnOnce(&[AllowContext]) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(ctx.valid(), InvalidQuery);
+        if self.allow.contains(&ctx) {
+            return Ok(());
+        }
+        ensure!(self.allow.len() < 128, "allowlist capacity reached");
+        let mut next = self.allow.clone();
+        next.push(ctx);
+        persist(&next)?;
+        self.allow = next;
+        Ok(())
+    }
+    pub fn allow_entries(&self) -> &[AllowContext] {
+        &self.allow
     }
     pub fn query(
         &self,
@@ -105,21 +179,85 @@ impl Store {
         before: i64,
         limit: u16,
     ) -> Result<Vec<(i64, Uuid, Observation)>> {
+        self.query_filtered(id, before, limit, None, None, None, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_filtered(
+        &self,
+        id: Option<Uuid>,
+        before: i64,
+        limit: u16,
+        from_ts: Option<i64>,
+        to_ts: Option<i64>,
+        pid: Option<u32>,
+        keyword: Option<&str>,
+    ) -> Result<Vec<(i64, Uuid, Observation)>> {
         ensure!((1..=100).contains(&limit) && before > 0, InvalidQuery);
+        if let (Some(f), Some(t)) = (from_ts, to_ts) {
+            ensure!(f <= t, InvalidQuery);
+        }
+        let kw = match keyword.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                ensure!(
+                    s.len() <= 128 && !s.chars().any(char::is_control),
+                    InvalidQuery
+                );
+                Some(s.to_ascii_lowercase())
+            }
+            None => None,
+        };
+        let needs_scan = pid.is_some() || kw.is_some();
+        let sql_limit: i64 = if needs_scan { 2000 } else { i64::from(limit) };
         let sql = if id.is_some() {
-            "SELECT seq,incident,body FROM events WHERE seq<?1 AND incident=?3 ORDER BY seq DESC LIMIT ?2"
+            "SELECT seq,incident,body FROM events
+             WHERE seq<?1 AND incident=?3
+               AND (?4 IS NULL OR at>=?4)
+               AND (?5 IS NULL OR at<=?5)
+             ORDER BY seq DESC LIMIT ?2"
         } else {
-            "SELECT seq,incident,body FROM events WHERE seq<?1 AND ?3 IS NULL ORDER BY seq DESC LIMIT ?2"
+            "SELECT seq,incident,body FROM events
+             WHERE seq<?1 AND ?3 IS NULL
+               AND (?4 IS NULL OR at>=?4)
+               AND (?5 IS NULL OR at<=?5)
+             ORDER BY seq DESC LIMIT ?2"
         };
         let mut q = self.db.prepare(sql)?;
-        let mut rows = q.query(params![before, limit, id.map(|x| x.to_string())])?;
+        let mut rows = q.query(params![
+            before,
+            sql_limit,
+            id.map(|x| x.to_string()),
+            from_ts,
+            to_ts
+        ])?;
         let mut out = vec![];
         while let Some(r) = rows.next()? {
-            out.push((
-                r.get(0)?,
-                Uuid::parse_str(&r.get::<_, String>(1)?)?,
-                serde_json::from_str(&r.get::<_, String>(2)?)?,
-            ))
+            let seq: i64 = r.get(0)?;
+            let inc = Uuid::parse_str(&r.get::<_, String>(1)?)?;
+            let obs: Observation = serde_json::from_str(&r.get::<_, String>(2)?)?;
+            if let Some(p) = pid
+                && obs.pid != p
+                && obs.ppid != p
+            {
+                continue;
+            }
+            if let Some(ref k) = kw {
+                let hit = [
+                    &obs.image,
+                    &obs.parent,
+                    &obs.context,
+                    &obs.rule,
+                    &obs.technique,
+                ]
+                .iter()
+                .any(|f| f.to_ascii_lowercase().contains(k));
+                if !hit {
+                    continue;
+                }
+            }
+            out.push((seq, inc, obs));
+            if out.len() >= usize::from(limit) {
+                break;
+            }
         }
         Ok(out)
     }
@@ -154,5 +292,64 @@ impl Store {
             ))
         })?
         .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use edr_behavior::chain::Kind;
+
+    #[test]
+    fn aborted_batch_retries_good_rows_once_in_order() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("events.sqlite");
+        let mut db = Store::open(&path, DEFAULT_DAYS, DEFAULT_BYTES, vec![])?;
+        db.db.execute_batch("CREATE TRIGGER reject_sample BEFORE INSERT ON events WHEN NEW.rule='REJECT' BEGIN SELECT RAISE(ABORT, 'fixture'); END;")?;
+        let e = Observation {
+            at: 100,
+            pid: 1,
+            ppid: 0,
+            instance: Some(123),
+            parent_instance: None,
+            kind: Kind::Process,
+            image: "fixture".into(),
+            parent: String::new(),
+            source: "test".into(),
+            context: String::new(),
+            rule: "FIRST".into(),
+            technique: String::new(),
+            weight: 50,
+        };
+        let events = [
+            e.clone(),
+            Observation {
+                rule: "REJECT".into(),
+                ..e.clone()
+            },
+            Observation {
+                at: 101,
+                ..e.clone()
+            },
+            Observation {
+                rule: "LAST".into(),
+                ..e
+            },
+        ];
+        let results = db.append_batch(&events, 100);
+        assert_eq!(results.len(), 4);
+        assert!(results[1].is_err() && results[2].is_err());
+        let (id, scored) = *results[0].as_ref().unwrap();
+        assert!(scored);
+        assert_eq!(results[3].as_ref().unwrap(), &(id, true));
+        drop(db);
+        let db = Store::open(&path, DEFAULT_DAYS, DEFAULT_BYTES, vec![])?;
+        assert_eq!(db.summary(id)?.2, 2);
+        let rows = db.query(Some(id), i64::MAX, 10)?;
+        assert_eq!(
+            (rows[0].2.rule.as_str(), rows[1].2.rule.as_str()),
+            ("LAST", "FIRST")
+        );
+        Ok(())
     }
 }

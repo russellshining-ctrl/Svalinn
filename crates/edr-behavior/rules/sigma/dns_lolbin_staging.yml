@@ -1,0 +1,31 @@
+title: LOLBin DNS Query to Staging or Tunneling Domain
+svalinn_code: SIGMA_DNS_LOLBIN_STAGING
+status: stable
+description: A script interpreter or LOLBin queried a tunneling or paste staging domain over DNS.
+level: high
+tags:
+  - attack.command_and_control
+  - attack.t1071.004
+logsource:
+  category: dns_query
+detection:
+  selection_proc:
+    Image|endswith:
+      - powershell.exe
+      - pwsh.exe
+      - cmd.exe
+      - mshta.exe
+      - wscript.exe
+      - cscript.exe
+      - certutil.exe
+      - bitsadmin.exe
+      - rundll32.exe
+  selection_domain:
+    QueryName|contains:
+      - .ngrok.
+      - ngrok-free.app
+      - trycloudflare.com
+      - pastebin.com
+      - raw.githubusercontent.com
+      - .onion
+  condition: selection_proc and selection_domain

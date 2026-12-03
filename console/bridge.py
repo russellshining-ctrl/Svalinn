@@ -91,7 +91,7 @@ class Agent:
     def forensics(self, method, **params):
         if method=="RejectProposal":
             return self.call("reject",params["proposal_id"])
-        expected={"ListIncidents":"INCIDENTS","QueryTelemetry":"TELEMETRY","GetAttackChain":"ATTACK_CHAIN_TIMELINE","SetIncidentFeedback":"RULE_FEEDBACK","GetRuleStats":"RULE_FEEDBACK","GetHostIsolation":"HOST_CONTROL","IsolateHostNetwork":"HOST_PROPOSAL","RestoreHostNetwork":"HOST_PROPOSAL","ConfirmHostAction":"HOST_ACTION_ACCEPTED","RunRestoreIntegrityDrill":"RESTORE_DRILL","GetRestoreDrill":"RESTORE_DRILL"}
+        expected={"ListIncidents":"INCIDENTS","QueryTelemetry":"TELEMETRY","GetAttackChain":"ATTACK_CHAIN_TIMELINE","SetIncidentFeedback":"RULE_FEEDBACK","GetRuleStats":"RULE_FEEDBACK","GetHostIsolation":"HOST_CONTROL","IsolateHostNetwork":"HOST_PROPOSAL","RestoreHostNetwork":"HOST_PROPOSAL","ProposeAllowlist":"HOST_PROPOSAL","ConfirmHostAction":"HOST_ACTION_ACCEPTED","RunRestoreIntegrityDrill":"RESTORE_DRILL","GetRestoreDrill":"RESTORE_DRILL"}
         return self._control("forensics-control", expected, method, params)
 
     def intel(self, method, **params):
@@ -123,12 +123,14 @@ class Agent:
         except (ValueError, KeyError, AttributeError, RecursionError):
             raise Problem("IPC_INVALID_RESPONSE") from None
 
-    def call(self, action, pid=None):
+    def call(self, action, pid=None, false_positive=False):
         if action not in ("proposals", "recent-alerts", "approve", "reject"):
             raise ValueError("unsupported action")
         args = [str(self.exe), "--store", str(self.store), action]
         if action in ("approve", "reject"):
             args.append(identifier(pid))
+            if action == "reject" and false_positive:
+                args.append("--false-positive")
         elif pid is not None:
             raise ValueError("unexpected id")
         try:
