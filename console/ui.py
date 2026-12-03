@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from console_theme import INK, MUTED, PAPER, WARN, install, masthead
+from console_theme import apply_window_chrome, install, masthead, refresh_masthead
 from forensics_page import ForensicsPage
 from scan_page import ScanPage
 from dashboard import Dashboard
@@ -36,8 +36,8 @@ class Inbox:
         root.title("Svalinn Console")
         root.geometry("1024x720")
         root.minsize(740, 550)
-        st = ttk.Style(root)
-        st.theme_use("clam")
+        self.st = ttk.Style(root)
+        self.st.theme_use("clam")
         # TkDefaultFont is a named font, not a family name to put in a font tuple.
         self.system_family = tkfont.nametofont("TkDefaultFont", root=root).actual("family")
         self.families = {f.casefold(): f for f in tkfont.families(root)}
@@ -50,8 +50,8 @@ class Inbox:
         self.brand_font.configure(size=10, weight="bold")
         self.heading_font.configure(weight="bold")
         self.apply_language_font()
-        install(st, self)
-        top = masthead(root, self)
+        install(self.st, self)
+        top = masthead(root, self, on_toggle_theme=self.toggle_theme)
         self.book = ttk.Notebook(root)
         self.book.pack(fill="both", expand=True)
         self.home_page = ttk.Frame(self.book, padding=(18, 10))
@@ -78,22 +78,28 @@ class Inbox:
         body.grid(row=3, columnspan=2, sticky="nsew")
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
-        left = ttk.Frame(body)
+        left = ttk.Frame(body, padding=1, style="Card.TFrame")
         left.grid(row=0, column=0, sticky="ns")
         self.tree = ttk.Treeview(left, columns=("item",), show="headings", selectmode="browse", height=6)
-        self.tree.column("item", width=200, stretch=False)
+        self.tree.column("item", width=230, stretch=False)
         sb = ttk.Scrollbar(left, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="y")
         sb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", lambda _: self.details())
-        panel = ttk.Frame(body, padding=(14, 10), style="Card.TFrame")
-        panel.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        panel = ttk.Frame(body, padding=(16, 12), style="Card.TFrame")
+        panel.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
         self.heading = ttk.Label(panel, style="Section.TLabel")
-        self.heading.pack(anchor="w", pady=(0, 6))
-        self.paper = tk.Text(panel, width=18, height=4, padx=14, pady=10, wrap="word", state="disabled",
-                             relief="flat", background=PAPER, foreground=INK, font=self.body_font)
-        ps = ttk.Scrollbar(panel, command=self.paper.yview)
+        self.heading.pack(anchor="w", pady=(0, 8))
+        ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(0, 8))
+        paper_wrap = ttk.Frame(panel, style="CardInner.TFrame")
+        paper_wrap.pack(fill="both", expand=True)
+        self.paper = tk.Text(paper_wrap, width=18, height=4, padx=10, pady=8, wrap="word", state="disabled",
+                             relief="flat", bd=0, highlightthickness=0, spacing3=3,
+                             background=self.theme["paper"], foreground=self.theme["ink"],
+                             selectbackground=self.theme["accent_bg"], selectforeground="#ffffff",
+                             font=self.body_font)
+        ps = ttk.Scrollbar(paper_wrap, command=self.paper.yview)
         self.paper.configure(yscrollcommand=ps.set)
         ps.pack(side="right", fill="y")
         self.paper.pack(fill="both", expand=True)
@@ -156,11 +162,26 @@ class Inbox:
         ids = self.tree.selection()
         return next((r for r in self.rows if ids and r.id == ids[0]), None)
 
+    def toggle_theme(self):
+        next_mode = "light" if self.theme_mode == "dark" else "dark"
+        install(self.st, self, mode=next_mode)
+        refresh_masthead(self)
+        self.apply_theme()
+        self.home.apply_theme()
+        self.scans.apply_theme()
+        self.forensics.apply_theme()
+
+    def apply_theme(self):
+        p = self.theme
+        self.paper.configure(background=p["paper"], foreground=p["ink"],
+                             selectbackground=p["accent_bg"], selectforeground="#ffffff")
+        self.render()
+
     def write_review(self, box, row, action=None):
         """Same evidence in both views; the dialog leads with the chosen consequence."""
-        t, m = self.t, target(row)
-        box.tag_configure("heading", font=self.heading_font, foreground=INK, spacing1=6)
-        box.tag_configure("fact", font="TkFixedFont", wrap="char")
+        t, m, p = self.t, target(row), self.theme
+        box.tag_configure("heading", font=self.heading_font, foreground=p["ink"], spacing1=8, spacing3=2)
+        box.tag_configure("fact", font="TkFixedFont", foreground=p["muted"], wrap="char")
         if m:
             box.insert("end", f"{t['target']}: {m[1]}\n", "heading")
             if action:
@@ -216,7 +237,8 @@ class Inbox:
         elif self.loaded:
             count = str(len(self.rows)) if len(self.rows) < 100 else "100+"
             parts.append(f"{t['ready']}: {count}")
-        self.status.configure(text="   ·   ".join(parts), foreground=WARN if self.code and not self.loaded else MUTED)
+        p = self.theme
+        self.status.configure(text="   ·   ".join(parts), foreground=p["warn"] if self.code and not self.loaded else p["muted"])
         self.details()
 
     def reload(self):
@@ -284,17 +306,24 @@ class Inbox:
             return
         if action=="approve" and r.reason=="SCAN_REVIEW_ONLY":
             return
+        p = self.theme
         d = self.dialog = tk.Toplevel(self.root)
         d.title(self.t[action])
         d.transient(self.root)
+        d.configure(background=p["canvas"])
+        d.minsize(560, 420)
+        apply_window_chrome(d, p["mode"] == "dark")
         frame = ttk.Frame(d, padding=20)
         frame.pack(fill="both", expand=True)
         self.prompt = ttk.Label(frame, text=self.t["ask_yes" if action == "approve" else "ask_no"],
-                                style="Sub.TLabel", wraplength=490)
+                                style="Sub.TLabel", wraplength=500)
         self.prompt.pack(anchor="w")
-        body = ttk.Frame(frame)
-        body.pack(fill="both", expand=True, pady=12)
-        self.evidence = tk.Text(body, height=15, width=62, wrap="word", relief="flat", padx=10, pady=6, font=self.body_font)
+        body = ttk.Frame(frame, padding=(12, 10), style="Card.TFrame")
+        body.pack(fill="both", expand=True, pady=(12, 14))
+        self.evidence = tk.Text(body, height=15, width=62, wrap="word", relief="flat", bd=0,
+                                highlightthickness=0, background=p["paper"], foreground=p["ink"],
+                                selectbackground=p["accent_bg"], selectforeground="#ffffff",
+                                padx=6, pady=4, spacing3=3, font=self.body_font)
         scroll = ttk.Scrollbar(body, command=self.evidence.yview)
         self.evidence.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -313,10 +342,12 @@ class Inbox:
             self.notice, self.code = "", ""
             self.request(action, r.id)
 
-        self.confirm = ttk.Button(frame, style="Decision.TButton" if action == "approve" else "TButton", text=self.t["move" if action == "approve" else "keep"], command=confirm)
+        footer = ttk.Frame(frame)
+        footer.pack(fill="x")
+        self.confirm = ttk.Button(footer, style="Decision.TButton" if action == "approve" else "TButton", text=self.t["move" if action == "approve" else "keep"], command=confirm)
         self.confirm.pack(side="right")
-        self.cancel = ttk.Button(frame, text=self.t["cancel"], command=close)
-        self.cancel.pack(side="right", padx=8)
+        self.cancel = ttk.Button(footer, text=self.t["cancel"], command=close)
+        self.cancel.pack(side="right", padx=(0, 8))
         d.protocol("WM_DELETE_WINDOW", close)
         d.bind("<Escape>", lambda _: close())
         d.grab_set()

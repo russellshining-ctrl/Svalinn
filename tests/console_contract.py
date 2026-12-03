@@ -107,6 +107,10 @@ class Contract(unittest.TestCase):
         proc = subprocess.CompletedProcess([], 1, b"", b'{"code": "not-a-code"}')
         with patch("bridge.subprocess.run", return_value=proc), self.assertRaisesRegex(Problem, "IPC_INVALID_RESPONSE"):
             self.agent.forensics("GetRuleStats")
+        deep = b"[" * 2000 + b"]" * 2000
+        proc = subprocess.CompletedProcess([], 0, deep, b"")
+        with patch("bridge.subprocess.run", return_value=proc), self.assertRaisesRegex(Problem, "IPC_INVALID_RESPONSE"):
+            self.agent.forensics("GetRuleStats")
 
     def test_scope(self):
         with self.assertRaises(ValueError):
@@ -124,6 +128,34 @@ class Contract(unittest.TestCase):
                     self.agent.call("approve", self.pid)
                 finally:
                     self.assertEqual(run.call_count, 1)
+
+    def test_theme_detection_and_palette_parity(self):
+        import console_theme
+        self.assertEqual(set(console_theme.LIGHT), set(console_theme.DARK))
+        with patch.dict("os.environ", {"SVALINN_CONSOLE_THEME": "dark"}):
+            self.assertEqual(console_theme.detect_system_theme(), "dark")
+            self.assertEqual(console_theme.palette()["mode"], "dark")
+        with patch.dict("os.environ", {"SVALINN_CONSOLE_THEME": "light"}):
+            self.assertEqual(console_theme.detect_system_theme(), "light")
+            self.assertEqual(console_theme.palette()["mode"], "light")
+
+    def test_dashboard_chart_aggregations(self):
+        import charts
+        from bridge import Alert
+        self.assertEqual(charts.severity_slices(None), [])
+        self.assertEqual(charts.severity_slices([]), [])
+        self.assertEqual(charts.build_buckets([]), [])
+        rows = [
+            Alert("1", "YaraMatch", "R", "s", 1700000000, "Critical", "a", None),
+            Alert("2", "IocHit", "R", "s", 1700000120, "High", "b", None),
+            Alert("3", "Behavior", "R", "s", 1700000300, "Medium", "c", None),
+            Alert("4", "Vulnerability", "R", "s", 1700000600, "Unknown", "d", None),
+        ]
+        self.assertEqual(charts.severity_slices(rows), [("Critical", 1), ("High", 1), ("Medium", 1), ("Low", 1)])
+        buckets = charts.build_buckets(rows, count=12)
+        self.assertEqual(len(buckets), 12)
+        self.assertEqual(sum(b[1] for b in buckets), 4)
+        self.assertEqual(sum(b[2] for b in buckets), 2)
 
 
 if __name__ == "__main__":

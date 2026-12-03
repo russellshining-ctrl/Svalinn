@@ -5,8 +5,8 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from console_theme import INK, MUTED, PAPER, WARN
 from bridge import Problem
+from charts import ActivityChart, CategoryBars, SeverityDonut
 from dashboard_strings import DASH
 from strings import ERROR
 
@@ -30,61 +30,99 @@ class Dashboard:
         self.queue = queue.Queue()
         self.timer = None
         self.category = ""
+        p = app.theme
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(3, weight=1)
+        frame.rowconfigure(4, weight=1)
         self.title = ttk.Label(frame, style="Title.TLabel")
         self.title.grid(row=0, column=0, sticky="w")
         self.refresh = ttk.Button(frame, command=self.refresh_data)
         self.refresh.grid(row=0, column=1, sticky="e")
         self.scope = ttk.Label(frame, style="Muted.TLabel")
-        self.scope.grid(row=1, columnspan=2, sticky="w", pady=(0, 8))
+        self.scope.grid(row=1, columnspan=2, sticky="w", pady=(2, 8))
+
         cards = ttk.Frame(frame)
-        cards.grid(row=2, columnspan=2, sticky="ew", pady=(0, 12))
+        cards.grid(row=2, columnspan=2, sticky="ew", pady=(0, 8))
         self.cards = []
+        self._card_bars = []
         for i in range(3):
             cards.columnconfigure(i, weight=1, uniform="metric")
-            card = ttk.Frame(cards, padding=(14, 8), style="Card.TFrame")
-            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
-            label = ttk.Label(card, style="Card.TLabel")
-            value = ttk.Label(card, style="Number.TLabel")
+            card = ttk.Frame(cards, padding=1, style="Card.TFrame")
+            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 10, 0))
+            bar = tk.Frame(card, height=2, background=p["line"], bd=0, highlightthickness=0)
+            bar.pack(fill="x")
+            body = ttk.Frame(card, padding=(14, 5, 14, 7), style="CardInner.TFrame")
+            body.pack(fill="both", expand=True)
+            label = ttk.Label(body, style="Card.TLabel")
+            value = ttk.Label(body, style="Number.TLabel")
             label.pack(anchor="w")
-            value.pack(anchor="w")
+            value.pack(anchor="w", pady=(1, 0))
             self.cards.append((label, value))
+            self._card_bars.append(bar)
+
+        charts = ttk.Frame(frame)
+        charts.grid(row=3, columnspan=2, sticky="ew", pady=(0, 10))
+        for i in range(3):
+            charts.columnconfigure(i, weight=1, uniform="chart")
+        self.severity_chart = SeverityDonut(charts, app)
+        self.severity_chart.grid(row=0, column=0, sticky="nsew")
+        self.category_chart = CategoryBars(charts, app, self.select_category)
+        self.category_chart.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        self.activity_chart = ActivityChart(charts, app)
+        self.activity_chart.grid(row=0, column=2, sticky="nsew", padx=(10, 0))
 
         panel = ttk.Frame(frame)
-        panel.grid(row=3, columnspan=2, sticky="nsew")
+        panel.grid(row=4, columnspan=2, sticky="nsew")
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
-        self.message = ttk.Label(panel, wraplength=420, style="Muted.TLabel")
+        self.message = ttk.Label(panel, wraplength=480, style="Muted.TLabel")
         self.message.grid(row=0, column=0, sticky="w", pady=(0, 5))
         self.filter = ttk.Combobox(panel, state="readonly", width=20)
         self.filter.grid(row=0, column=1, columnspan=2, sticky="e", pady=(0, 5))
         self.filter.bind("<<ComboboxSelected>>", self.set_filter)
-        self.table = ttk.Treeview(panel, columns=("time", "level", "category", "subject"),
+        table_card = ttk.Frame(panel, padding=1, style="Card.TFrame")
+        table_card.grid(row=1, column=0, columnspan=3, sticky="nsew")
+        table_card.columnconfigure(0, weight=1)
+        table_card.rowconfigure(0, weight=1)
+        self.table = ttk.Treeview(table_card, columns=("time", "level", "category", "subject"),
                                   show="headings", selectmode="browse", height=4)
-        for key, width in (("time", 157), ("level", 108), ("category", 130), ("subject", 240)):
+        for key, width in (("time", 160), ("level", 104), ("category", 128), ("subject", 240)):
             self.table.column(key, width=width, minwidth=60, stretch=(key == "subject"), anchor="w")
-        self.table.grid(row=1, column=0, columnspan=2, sticky="nsew")
-        sb = ttk.Scrollbar(panel, command=self.table.yview)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(table_card, command=self.table.yview)
         self.table.configure(yscrollcommand=sb.set)
-        sb.grid(row=1, column=2, sticky="ns")
-        self.table.tag_configure("priority", foreground=WARN)
+        sb.grid(row=0, column=1, sticky="ns")
         self.table.bind("<<TreeviewSelect>>", lambda _: self.detail())
-        detail = ttk.Frame(frame, padding=(0, 8, 0, 0))
-        detail.grid(row=4, columnspan=2, sticky="ew")
-        self.paper = tk.Text(detail, height=6, width=20, wrap="word", font=app.body_font,
-                             background=PAPER, foreground=INK, relief="flat", padx=10, pady=6, state="disabled")
+
+        detail = ttk.Frame(frame, padding=(12, 6), style="Card.TFrame")
+        detail.grid(row=5, columnspan=2, sticky="ew", pady=(8, 0))
+        self.paper = tk.Text(detail, height=5, width=20, wrap="word", font=app.body_font,
+                             background=p["paper"], foreground=p["ink"],
+                             selectbackground=p["accent_bg"], selectforeground="#ffffff",
+                             relief="flat", bd=0, highlightthickness=0,
+                             padx=4, pady=1, spacing3=0, state="disabled")
         scroll = ttk.Scrollbar(detail, command=self.paper.yview)
         self.paper.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.paper.pack(side="left", fill="both", expand=True)
         self.inbox = ttk.Button(frame, style="Accent.TButton", command=self.open_inbox)
-        self.inbox.grid(row=5, columnspan=2, sticky="e", pady=(8, 0))
-        self.render()
+        self.inbox.grid(row=6, columnspan=2, sticky="e", pady=(8, 0))
+        self.apply_theme()
 
     @property
     def t(self):
         return DASH[self.app.lang]
+
+    def apply_theme(self):
+        p = self.app.theme
+        self.table.tag_configure("even", background=p["paper"], foreground=p["ink"])
+        self.table.tag_configure("odd", background=p["surface_alt"], foreground=p["ink"])
+        self.table.tag_configure("priority", foreground=p["warn"], background=p["warn_bg"])
+        self.paper.configure(background=p["paper"], foreground=p["ink"],
+                             selectbackground=p["accent_bg"], selectforeground="#ffffff")
+        self.paper.tag_configure("lead", font=self.app.heading_font, foreground=p["ink"])
+        self.paper.tag_configure("state", foreground=p["accent"])
+        self.paper.tag_configure("meta", font="TkFixedFont", foreground=p["muted"])
+        self.render()
 
     def selected(self):
         ids = self.table.selection()
@@ -132,12 +170,16 @@ class Dashboard:
         if self.app.book.select() == str(self.frame):
             self.timer = self.frame.after(REFRESH_MS, self.refresh_data)
 
+    def select_category(self, category):
+        if category in CATEGORIES:
+            self.category = category
+            self.render()
+
     def set_filter(self, _):
-        self.category = CATEGORIES[self.filter.current()]
-        self.render()
+        self.select_category(CATEGORIES[self.filter.current()])
 
     def render(self):
-        t, common = self.t, self.app.t
+        t, common, p = self.t, self.app.t, self.app.theme
         self.title.configure(text=t["title"])
         self.scope.configure(text=t["scope"])
         self.refresh.configure(text=common["refresh"])
@@ -147,10 +189,19 @@ class Dashboard:
         counts = (None if self.rows is None else len(self.rows),
                   None if self.rows is None else sum(r.severity in ("High", "Critical") for r in self.rows),
                   "100+" if pending == 100 else pending)
-        for (label, value), key, count in zip(self.cards, ("recent", "high", "pending"), counts):
+        for (label, value), bar, key, count in zip(self.cards, self._card_bars, ("recent", "high", "pending"), counts):
             label.configure(text=t[key])
             tone = "Warn" if key == "high" and count else "Pending" if key == "pending" and count else "Number"
+            bar_color = p["warn"] if tone == "Warn" else p["accent"] if tone == "Pending" else (p["card_neutral"] if count else p["line"])
+            bar.configure(background=bar_color)
             value.configure(text="—" if count is None else str(count), style=tone + ".TLabel")
+
+        cat_labels = {"IocHit": "IOC", "YaraMatch": "YARA", "Behavior": t["behavior"], "Vulnerability": t["vuln"]}
+        level_labels = {k: t[k] for k in ("Critical", "High", "Medium", "Low")}
+        self.severity_chart.update_data(t["level"], self.rows, level_labels)
+        self.category_chart.update_data(t["category"], self.rows, self.category, cat_labels)
+        self.activity_chart.update_data(t["time"], self.rows)
+
         categories = (t["all"], "IOC", "YARA", t["behavior"], t["vuln"])
         self.filter.configure(values=categories)
         self.filter.current(CATEGORIES.index(self.category))
@@ -158,11 +209,14 @@ class Dashboard:
             self.table.heading(key, text=t[key], anchor="w")
         selected = self.table.selection()
         self.table.delete(*self.table.get_children())
+        visible = 0
         for r in self.rows or ():
             if not self.category or self.category == r.category:
+                tags = ("priority",) if r.severity in ("High", "Critical") else ("odd" if visible % 2 else "even",)
                 self.table.insert("", "end", iid=r.id, values=(local_time(r.timestamp), t[r.severity],
                                   categories[CATEGORIES.index(r.category)], r.subject or "—"),
-                                  tags=("priority",) if r.severity in ("High", "Critical") else ())
+                                  tags=tags)
+                visible += 1
         if selected and self.table.exists(selected[0]):
             self.table.selection_set(selected[0])
             self.table.see(selected[0])
@@ -176,17 +230,21 @@ class Dashboard:
             message = t["nofilter"]
         else:
             message = ""
-        self.message.configure(foreground=WARN if self.errors else MUTED, text=" · ".join(x for x in [message, t["updated"] + "  " + self.stamp if self.stamp and not self.errors else ""] if x))
+        self.message.configure(foreground=p["warn"] if self.errors else p["muted"], text=" · ".join(x for x in [message, t["updated"] + "  " + self.stamp if self.stamp and not self.errors else ""] if x))
         self.detail()
 
     def detail(self):
         t, r = self.t, self.selected()
-        lines = [t["details"]]
+        self.paper.configure(state="normal")
+        self.paper.delete("1.0", "end")
         if r:
             state = ("unlinked" if r.proposal is None else
                      "waiting" if self.proposals is not None and r.proposal in self.proposals else "check")
-            lines = [t[WHY[r.category]], t[state], "", r.subject, r.summary, r.reason + "  ·  " + r.id]
-        self.paper.configure(state="normal")
-        self.paper.delete("1.0", "end")
-        self.paper.insert("1.0", "\n".join(lines))
+            self.paper.insert("end", t[WHY[r.category]] + "\n", "lead")
+            self.paper.insert("end", t[state] + "\n\n", "state" if state == "waiting" else ())
+            self.paper.insert("end", r.subject + "\n", "lead")
+            self.paper.insert("end", r.summary + "\n")
+            self.paper.insert("end", r.reason + "  ·  " + r.id, "meta")
+        else:
+            self.paper.insert("1.0", t["details"])
         self.paper.configure(state="disabled")

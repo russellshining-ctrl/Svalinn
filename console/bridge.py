@@ -96,7 +96,7 @@ class Agent:
 
     def _control(self, subcommand, expected, method, params):
         if method not in expected:
-            raise ValueError("unsupported scan method")
+            raise ValueError("unsupported control method")
         try:
             r = subprocess.run([str(self.exe), "--store", str(self.store), subcommand],
                                input=json.dumps(dict(method=method, params=params)).encode(),
@@ -111,7 +111,7 @@ class Agent:
             raise Problem("IPC_TIMEOUT") from None
         except OSError:
             raise Problem("IPC_UNAVAILABLE") from None
-        except (ValueError, KeyError, AttributeError):
+        except (ValueError, KeyError, AttributeError, RecursionError):
             raise Problem("IPC_INVALID_RESPONSE") from None
 
     def call(self, action, pid=None):

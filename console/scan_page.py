@@ -5,7 +5,6 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from console_theme import INK, MUTED, PAPER, WARN
 from bridge import literal
 from bridge import Problem
 MODES = ("quick", "file", "folder", "full")
@@ -46,45 +45,48 @@ class ScanPage:
         label(f, "title", "Title.TLabel")
         info = label(f, "info", "Muted.TLabel")
         controls = ttk.Frame(f)
-        controls.pack(fill="x", pady=(6, 8))
-        manual = ttk.Frame(controls, padding=12, style="Card.TFrame")
-        daily = ttk.Frame(controls, padding=12, style="Card.TFrame")
+        controls.pack(fill="x", pady=(4, 6))
+        manual = ttk.Frame(controls, padding=(12, 8), style="Card.TFrame")
+        daily = ttk.Frame(controls, padding=(12, 8), style="Card.TFrame")
         manual.grid(row=0, column=0, sticky="nsew")
         daily.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
         controls.columnconfigure(0, weight=1)
         label(manual, "manual", "Section.TLabel")
-        choices = ttk.Frame(manual, style="Card.TFrame")
+        choices = ttk.Frame(manual, style="CardInner.TFrame")
         choices.pack(fill="x")
         for i, key in enumerate(MODES):
             radio = ttk.Radiobutton(choices, value=key, variable=self.mode, command=self.render,
                                     style="Scope.TRadiobutton")
-            radio.grid(row=i//2, column=i%2, sticky="w", padx=(0, 4))
+            radio.grid(row=i//2, column=i%2, sticky="w", padx=(0, 8))
             self.labels.append((radio, key))
         self.location = ttk.Label(manual, style="Card.TLabel")
-        self.location.pack(anchor="w", pady=(2, 6))
-        line = ttk.Frame(manual, style="Card.TFrame")
+        self.location.pack(anchor="w", pady=(2, 5))
+        line = ttk.Frame(manual, style="CardInner.TFrame")
         line.pack(fill="x")
         self.pick = button(line, "choose", self.choose)
         self.start = button(line, "start", self.launch, "Accent.TButton")
         self.stop = button(line, "stop", self.cancel)
 
         label(daily, "schedule", "Section.TLabel")
-        row = ttk.Frame(daily, style="Card.TFrame")
-        row.pack(fill="x", pady=(2, 6))
+        row = ttk.Frame(daily, style="CardInner.TFrame")
+        row.pack(fill="x", pady=(0, 4))
         self.week = tk.BooleanVar(f)
         self.delay = tk.BooleanVar(f)
         self.weekday = tk.IntVar(f, value=1)
-        settings = ttk.Frame(daily, style="Card.TFrame")
-        settings.pack(fill="x")
-        self.week_button = ttk.Checkbutton(settings, variable=self.week)
-        self.week_button.pack(side="left")
-        ttk.Spinbox(settings, from_=1, to=7, width=2, textvariable=self.weekday).pack(side="left")
-        self.day_hint=ttk.Label(settings,style="Card.TLabel");self.day_hint.pack(side="left");self.labels.append((self.day_hint,"monday"))
-        self.policy_button = ttk.Checkbutton(daily, variable=self.delay)
-        self.policy_button.pack(anchor="w")
-        ttk.Label(row, text="UTC").pack(side="left")
+        settings = ttk.Frame(daily, style="CardInner.TFrame")
+        settings.pack(fill="x", pady=(0, 2))
+        self.week_button = ttk.Checkbutton(settings, variable=self.week, style="Card.TCheckbutton")
+        self.week_button.pack(side="left", padx=(0, 6))
+        ttk.Spinbox(settings, from_=1, to=7, width=3, textvariable=self.weekday).pack(side="left")
+        self.day_hint = ttk.Label(settings, style="Card.TLabel")
+        self.day_hint.pack(side="left", padx=(6, 0))
+        self.labels.append((self.day_hint, "monday"))
+        self.policy_button = ttk.Checkbutton(daily, variable=self.delay, style="Card.TCheckbutton")
+        self.policy_button.pack(anchor="w", pady=(0, 4))
+        ttk.Label(row, text="UTC", style="CardInk.TLabel").pack(side="left", padx=(0, 6))
         ttk.Entry(row, textvariable=self.clock, width=7).pack(side="left", padx=(0, 8))
-        actions=ttk.Frame(daily, style="Card.TFrame");actions.pack(fill="x")
+        actions = ttk.Frame(daily, style="CardInner.TFrame")
+        actions.pack(fill="x", pady=(0, 4))
         self.save = button(actions, "save", lambda: self.change("save"))
         self.disable = button(actions, "disable", lambda: self.change("toggle"))
         self.schedule_label = ttk.Label(daily, style="Card.TLabel")
@@ -105,38 +107,54 @@ class ScanPage:
                     elif b.winfo_manager()=="grid":
                         b.grid_forget()
                 if compact:
-                    self.pick.grid(row=0,column=0,sticky="w",pady=(0,3))
-                    self.start.grid(row=1,column=0,sticky="w")
+                    self.pick.grid(row=0,column=0,sticky="w",pady=(0,4))
+                    self.start.grid(row=1,column=0,sticky="w",padx=(0,6))
                     self.stop.grid(row=1,column=1,sticky="w")
                 else:
                     for b in (self.pick,self.start,self.stop):
                         b.pack(side="left",padx=(0,6))
             daily.grid(row=0 if side else 1, column=1 if side else 0,
-                       padx=(8 if side else 0, 0), pady=(0 if side else 6, 0))
+                       padx=(10 if side else 0, 0), pady=(0 if side else 8, 0))
             controls.columnconfigure(1, weight=int(side))
             info.configure(wraplength=max(180, width-8))
 
         self.arrange = arrange
         controls.bind("<Configure>", arrange)
         for card, widget in ((manual, self.location), (daily, self.schedule_label)):
-            card.bind("<Configure>", lambda e, w=widget: w.configure(wraplength=max(160, e.width-28)))
-        results = ttk.Frame(f, padding=12, style="Card.TFrame")
+            card.bind("<Configure>", lambda e, w=widget: w.configure(wraplength=max(160, e.width-32)))
+        results = ttk.Frame(f, padding=(12, 8), style="Card.TFrame")
         results.pack(fill="both", expand=True)
-        label(results, "result", "Section.TLabel")
+        res_head = ttk.Frame(results, style="CardInner.TFrame")
+        res_head.pack(fill="x", pady=(0, 2))
+        res_title = ttk.Label(res_head, style="Section.TLabel", justify="left")
+        res_title.pack(side="left", anchor="w")
+        self.labels.append((res_title, "result"))
+        self.review = ttk.Button(res_head, command=app.open_inbox)
+        self.review.pack(side="right")
         self.status = ttk.Label(results, style="Card.TLabel", wraplength=680)
-        self.status.pack(anchor="w")
-        self.review = ttk.Button(results,command=app.open_inbox)
-        self.review.pack(anchor="w",pady=(2,0))
-        box = ttk.Frame(results, style="Card.TFrame")
-        box.pack(fill="both", expand=True, pady=(5, 0))
+        self.status.pack(anchor="w", pady=(0, 4))
+        box = ttk.Frame(results, style="CardInner.TFrame")
+        box.pack(fill="both", expand=True)
+        p = app.theme
         self.details = tk.Text(box, height=3, width=20, state="disabled", wrap="char",
-                               background=PAPER, foreground=INK, font=app.body_font, relief="flat", padx=4, pady=4)
+                               background=p["surface_alt"], foreground=p["ink"],
+                               selectbackground=p["accent_bg"], selectforeground="#ffffff",
+                               font="TkFixedFont", relief="flat", bd=0,
+                               highlightthickness=1, highlightbackground=p["line"],
+                               padx=8, pady=6)
         scroll = ttk.Scrollbar(box, command=self.details.yview)
         self.details.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.details.pack(fill="both", expand=True)
         self.last_text = None
         app.root.after(500, self.poll)
+        self.render()
+
+    def apply_theme(self):
+        p = self.app.theme
+        self.details.configure(background=p["surface_alt"], foreground=p["ink"],
+                               selectbackground=p["accent_bg"], selectforeground="#ffffff",
+                               highlightbackground=p["line"])
         self.render()
 
     def choose(self):
@@ -260,7 +278,8 @@ class ScanPage:
         if r:
             state="partial" if r["state"]=="Complete" and r["skipped_count"] else states[r["state"]]
             msg=t[state]+"   ·   "+"   ·   ".join(f"{t[k]}: {r[n]}" for k,n in (("scanned","scanned_count"),("flagged","findings_count"),("skipped","skipped_count")))
-        self.status.configure(text=msg+(" · "+self.error if self.error else ""),foreground=WARN if self.error else INK)
+        p = self.app.theme
+        self.status.configure(text=msg+(" · "+self.error if self.error else ""),foreground=p["warn"] if self.error else p["ink"])
         details=literal(r["current_path_hint"]) if r else ""
         if details!=self.last_text:
             self.details.configure(state="normal")
